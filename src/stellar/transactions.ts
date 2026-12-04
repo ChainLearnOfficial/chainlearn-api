@@ -12,8 +12,40 @@ import { getRequestId } from "../utils/request-context.js";
 
 import { sequenceCache } from "./sequence-cache.js";
 import { withAccountLock } from "../utils/account-lock.js";
+import { TimeoutError, isTransientError } from "../utils/resilience.js";
 
 const MAX_SEQ_RETRIES = 3;
+
+function isUncertainSubmitError(err: unknown): boolean {
+  if (err instanceof TimeoutError) {
+    return true;
+  }
+  if (err instanceof StellarClientError) {
+    if (err.kind === "network" || err.httpStatus === 502 || err.httpStatus === 503 || err.httpStatus === 504) {
+      return true;
+    }
+    if (err.cause instanceof Error && (err.cause instanceof TimeoutError || isTransientError(err.cause))) {
+      return true;
+    }
+  }
+  return err instanceof Error && isTransientError(err);
+}
+
+function withTxHash(err: unknown, txHash: string | undefined): StellarClientError {
+  const base = err instanceof StellarClientError
+    ? err
+    : toStellarClientError(err, "Contract invocation failed");
+  if (!txHash || base.txHash === txHash) {
+    return base;
+  }
+  return new StellarClientError(base.message, base.kind, {
+    httpStatus: base.httpStatus,
+    resultCodes: base.resultCodes,
+    sorobanError: base.sorobanError,
+    txHash,
+    cause: base.cause ?? err,
+  });
+}
 
 /**
  * Detects if an error is a bad sequence error from Stellar.
@@ -112,14 +144,61 @@ export async function invokeContract(
         const preparedTx = StellarSdk.rpc.assembleTransaction(txWithFee, simResult).build();
         preparedTx.sign(keypair);
 
-        const result = await stellarClient.submitTransaction(preparedTx);
-        return result.hash;
-      } catch (err) {
-        if (err instanceof StellarError && isBadSeqError(err)) {
-          await sequenceCache.invalidate(keypair.publicKey());
-          logger.warn({ requestId, attempt, err }, "Sequence number conflict, retrying with fresh sequence");
-          continue;
+        const txHash =
+          typeof preparedTx.hash === "function"
+            ? preparedTx.hash().toString("hex")
+            : undefined;
+
+        try {
+          const result = await stellarClient.submitTransaction(preparedTx);
+          return result.hash;
+        } catch (submitErr) {
+          const badSeq = submitErr instanceof StellarError && isBadSeqError(submitErr);
+          const uncertain = isUncertainSubmitError(submitErr);
+
+          if ((badSeq || uncertain) && txHash) {
+            let txStatus: { status: "SUCCESS" | "FAILED" | "NOT_FOUND" };
+            try {
+              txStatus = await stellarClient.getTransaction(txHash);
+            } catch (lookupErr) {
+              logger.warn(
+                { requestId, txHash, err: lookupErr },
+                "Could not verify transaction status after submission error",
+              );
+              throw withTxHash(submitErr, txHash);
+            }
+
+            if (txStatus.status === "SUCCESS") {
+              logger.info(
+                { requestId, txHash },
+                "Transaction confirmed on-chain despite submission error",
+              );
+              return txHash;
+            }
+
+            if (txStatus.status === "NOT_FOUND" && badSeq) {
+              await sequenceCache.invalidate(keypair.publicKey());
+              logger.warn(
+                { requestId, attempt, txHash, err: submitErr },
+                "Sequence number conflict and tx not found on-chain, retrying with fresh sequence",
+              );
+              continue;
+            }
+
+            // Either FAILED on-chain or uncertain timeout/network error where the
+            // tx may still be in flight: never re-issue a fresh sequence.
+            throw withTxHash(submitErr, txHash);
+          }
+
+          if (badSeq) {
+            await sequenceCache.invalidate(keypair.publicKey());
+            logger.warn({ requestId, attempt, err: submitErr }, "Sequence number conflict, retrying with fresh sequence");
+            continue;
+          }
+
+          throw withTxHash(submitErr, txHash);
         }
+      } catch (err) {
         if (err instanceof StellarError) throw err;
         throw toStellarClientError(err, "Contract invocation failed");
       }

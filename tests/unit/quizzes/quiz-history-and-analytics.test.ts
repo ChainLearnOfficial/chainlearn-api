@@ -32,6 +32,19 @@ vi.mock("../../../src/cache/index.js", () => ({
   cacheInvalidatePattern: vi.fn().mockResolvedValue(undefined),
   cacheKey: (...parts: (string | number)[]) => `chainlearn:${parts.join(":")}`,
   cacheKeyPattern: (...parts: (string | number)[]) => `chainlearn:${parts.join(":")}:*`,
+  cacheGetOrSet: vi.fn(
+    async (
+      _namespace: string,
+      key: string,
+      fetchFn: () => Promise<unknown>,
+    ) => {
+      const cached = cacheStore.get(key);
+      if (cached !== undefined) return cached;
+      const value = await fetchFn();
+      cacheStore.set(key, value);
+      return value;
+    },
+  ),
 }));
 
 import { db } from "../../../src/config/database.js";
@@ -57,20 +70,28 @@ describe("QuizService.getModuleQuizHistory (#415)", () => {
     mockDb.query.courses.findFirst.mockResolvedValue(COURSE as any);
   });
 
-  it("computes average score, pass rate, total attempts, and a decile distribution", async () => {
+  it("computes average score, pass rate, total attempts, and a quintile distribution", async () => {
     const rows = [
-      { score: 4, questions: [{}, {}, {}, {}, {}] }, // 80%
-      { score: 2, questions: [{}, {}, {}, {}, {}] }, // 40%
-      { score: 5, questions: [{}, {}, {}, {}, {}] }, // 100%
+      { quizId: "q1", score: 4, questions: [{}, {}, {}, {}, {}] }, // 80%
+      { quizId: "q2", score: 2, questions: [{}, {}, {}, {}, {}] }, // 40%
+      { quizId: "q3", score: 5, questions: [{}, {}, {}, {}, {}] }, // 100%
     ];
     mockDb.select.mockReturnValue(makeSelectChain(rows));
 
     const history = await quizService.getModuleQuizHistory("course-1", "m1");
 
+    expect(history.courseId).toBe("course-1");
+    expect(history.quizCount).toBe(3);
     expect(history.totalAttempts).toBe(3);
     expect(history.averageScore).toBe(Math.round((80 + 40 + 100) / 3));
     expect(history.passRate).toBe(Math.round((2 / 3) * 100)); // 80% and 100% pass
-    expect(history.scoreDistribution).toEqual({ "80-89": 1, "40-49": 1, "90-100": 1 });
+    expect(history.scoreDistribution).toEqual({
+      "0-20": 0,
+      "21-40": 1,
+      "41-60": 0,
+      "61-80": 1,
+      "81-100": 1,
+    });
   });
 
   it("returns zeroed history when the module has no attempts", async () => {
@@ -79,11 +100,19 @@ describe("QuizService.getModuleQuizHistory (#415)", () => {
     const history = await quizService.getModuleQuizHistory("course-1", "m1");
 
     expect(history).toEqual({
+      courseId: "course-1",
       moduleId: "m1",
+      quizCount: 0,
       totalAttempts: 0,
       averageScore: 0,
       passRate: 0,
-      scoreDistribution: {},
+      scoreDistribution: {
+        "0-20": 0,
+        "21-40": 0,
+        "41-60": 0,
+        "61-80": 0,
+        "81-100": 0,
+      },
     });
   });
 
@@ -122,14 +151,14 @@ describe("QuizService.getQuizAnalytics (#417)", () => {
     cacheStore.clear();
   });
 
-  it("reports per-question correct rate, common wrong answers, and a score distribution", async () => {
+  it("reports per-question correct rate, common wrong answer, and a score distribution", async () => {
     mockDb.select
       .mockReturnValueOnce(makeSelectChain([quiz]))
       .mockReturnValueOnce(
         makeSelectChain([
-          { answers: [{ questionId: "q1", selectedIndex: 1 }, { questionId: "q2", selectedIndex: 1 }], score: 1 },
-          { answers: [{ questionId: "q1", selectedIndex: 0 }, { questionId: "q2", selectedIndex: 1 }], score: 0 },
-          { answers: [{ questionId: "q1", selectedIndex: 1 }, { questionId: "q2", selectedIndex: 0 }], score: 2 },
+          { answers: [{ questionId: "q1", selectedIndex: 1 }, { questionId: "q2", selectedIndex: 1 }], score: 1, superseded: false },
+          { answers: [{ questionId: "q1", selectedIndex: 0 }, { questionId: "q2", selectedIndex: 1 }], score: 0, superseded: false },
+          { answers: [{ questionId: "q1", selectedIndex: 1 }, { questionId: "q2", selectedIndex: 0 }], score: 2, superseded: false },
         ]),
       );
 
@@ -141,11 +170,12 @@ describe("QuizService.getQuizAnalytics (#417)", () => {
     expect(q1.totalAnswered).toBe(3);
     expect(q1.correctCount).toBe(2);
     expect(q1.correctRate).toBe(Math.round((2 / 3) * 100));
-    expect(q1.commonWrongAnswers).toEqual([{ selectedIndex: 0, count: 1 }]);
+    expect(q1.commonWrongAnswer).toEqual({ selectedIndex: 0, count: 1 });
+    expect(q1.averageTimeSeconds).toBeNull();
 
     const q2 = analytics.questions.find((q) => q.questionId === "q2")!;
     expect(q2.correctCount).toBe(1);
-    expect(q2.commonWrongAnswers).toEqual([{ selectedIndex: 1, count: 2 }]);
+    expect(q2.commonWrongAnswer).toEqual({ selectedIndex: 1, count: 2 });
   });
 
   it("throws NotFoundError when the quiz doesn't belong to the given course/module", async () => {
@@ -165,9 +195,6 @@ describe("QuizService.getQuizAnalytics (#417)", () => {
 
     await quizService.getQuizAnalytics("course-1", "m1", "quiz-1");
 
-    // assertQuizInModule re-validates the quiz on every call (matching
-    // getModuleQuizHistory's course-assert-before-cache pattern) — only the
-    // submissions aggregation is skipped on a cache hit.
     mockDb.select.mockReset();
     mockDb.select.mockReturnValueOnce(makeSelectChain([quiz]));
 

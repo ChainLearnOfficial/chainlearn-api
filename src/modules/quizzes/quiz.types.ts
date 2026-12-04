@@ -65,7 +65,22 @@ export const submitQuizSchema = z.object({
       })
     )
     .min(1, "At least one answer is required")
-    .max(50, "Too many answers"),
+    .max(50, "Too many answers")
+    .superRefine((answers, ctx) => {
+      const seen = new Set<string>();
+      for (let i = 0; i < answers.length; i++) {
+        const qId = answers[i].questionId;
+        if (seen.has(qId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [i, "questionId"],
+            message: `Duplicate questionId: ${qId}`,
+          });
+          return;
+        }
+        seen.add(qId);
+      }
+    }),
 });
 
 export const quizIdParamsSchema = z.object({

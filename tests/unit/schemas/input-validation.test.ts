@@ -82,6 +82,16 @@ describe("submitQuizSchema", () => {
     });
     expect(result.success).toBe(false);
   });
+
+  it("rejects duplicate questionIds in answers", () => {
+    const result = submitQuizSchema.safeParse({
+      answers: [
+        { questionId: "q1", selectedIndex: 0 },
+        { questionId: "q1", selectedIndex: 0 },
+      ],
+    });
+    expect(result.success).toBe(false);
+  });
 });
 
 describe("createCourseSchema", () => {

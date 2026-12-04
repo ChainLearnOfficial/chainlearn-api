@@ -268,8 +268,16 @@ export class QuizService {
 
         let correctCount = 0;
         const feedbackParts: string[] = [];
+        const seenQuestionIds = new Set<string>();
 
         for (const answer of data.answers) {
+          if (seenQuestionIds.has(answer.questionId)) {
+            throw new ValidationError({
+              answers: [`Duplicate answer for questionId: ${answer.questionId}`],
+            });
+          }
+          seenQuestionIds.add(answer.questionId);
+
           const question = questions.find((q) => q.id === answer.questionId);
           if (!question) {
             logger.warn(

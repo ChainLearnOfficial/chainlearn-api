@@ -12,6 +12,7 @@ import {
   ForbiddenError,
   ConflictError,
   StellarError,
+  StellarClientError,
 } from "../../utils/errors.js";
 import { withLock } from "../../utils/lock.js";
 import { invokeContract } from "../../stellar/transactions.js";
@@ -71,7 +72,11 @@ export async function selectSubmissionForUpdate(
  * for debugging purposes. The transaction may still succeed on-chain despite the error.
  * @returns txHash set to "pending_indexer_confirmation" to indicate uncertain state
  */
-async function handleBadSeqError(submissionId: string, stellarAddress: string): Promise<string> {
+async function handleBadSeqError(
+  submissionId: string,
+  stellarAddress: string,
+  txHash?: string,
+): Promise<string> {
   let accountSeq = "unknown";
   try {
     const account = await stellarClient.getAccount(stellarAddress);
@@ -89,10 +94,15 @@ async function handleBadSeqError(submissionId: string, stellarAddress: string): 
   }
   
   logger.warn(
-    { requestId: getRequestId(), submissionId, accountSeq },
-    "bad_seq after invoke — the tx might actually succeed on-chain"
+    { requestId: getRequestId(), submissionId, accountSeq, txHash },
+    "bad_seq or uncertain outcome after invoke — the tx might actually succeed on-chain"
   );
-  return "pending_indexer_confirmation";
+  return txHash ?? "pending_indexer_confirmation";
+}
+
+interface RewardClaimOutcome {
+  txHash: string;
+  pending: boolean;
 }
 
 interface RewardClaimData {
@@ -103,8 +113,8 @@ interface RewardClaimData {
   quizId: string;
 }
 
-// Phase 2: invoke Stellar, observe metrics, handle bad_seq. Throws on all other errors.
-async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<string> {
+// Phase 2: invoke Stellar, observe metrics, handle bad_seq / uncertain errors. Throws on all other errors.
+async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<RewardClaimOutcome> {
   const proof = createQuizProof(claimData.userId, claimData.quizId, claimData.score);
   const txStart = process.hrtime.bigint();
   try {
@@ -121,7 +131,7 @@ async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<s
       { method: "claim_reward", status: "success" },
       Number(process.hrtime.bigint() - txStart) / 1e9,
     );
-    return txHash;
+    return { txHash, pending: false };
   } catch (err: unknown) {
     stellarTxDurationSeconds.observe(
       { method: "claim_reward", status: "error" },
@@ -129,9 +139,17 @@ async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<s
     );
     if (
       err instanceof StellarError &&
-      (err.message.includes("bad_seq") || err.message.includes("tx_bad_seq"))
+      (err.message.includes("bad_seq") ||
+        err.message.includes("tx_bad_seq") ||
+        (err instanceof StellarClientError && Boolean(err.txHash)))
     ) {
-      return handleBadSeqError(claimData.submissionId, claimData.stellarAddress);
+      const preservedHash = err instanceof StellarClientError ? err.txHash : undefined;
+      const pendingHash = await handleBadSeqError(
+        claimData.submissionId,
+        claimData.stellarAddress,
+        preservedHash,
+      );
+      return { txHash: pendingHash, pending: true };
     }
     logger.error(
       { err, submissionId: claimData.submissionId, userId: claimData.userId },
@@ -142,8 +160,12 @@ async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<s
 }
 
 // Phase 3: write the confirmed or pending-confirmation outcome to the database.
-async function _applyRewardToDb(submissionId: string, userId: string, txHash: string): Promise<void> {
-  const isPending = txHash === "pending_indexer_confirmation";
+async function _applyRewardToDb(
+  submissionId: string,
+  userId: string,
+  txHash: string,
+  isPending: boolean = txHash === "pending_indexer_confirmation",
+): Promise<void> {
   await db.transaction(async (tx) => {
     if (isPending) {
       await tx
@@ -227,9 +249,9 @@ export async function processRewardClaim(
     }
 
     // Phase 2 & 3: Stellar invocation then DB update — shared with claimReward.
-    let txHash: string;
+    let outcome: RewardClaimOutcome;
     try {
-      txHash = await _executeStellarRewardClaim(claimData);
+      outcome = await _executeStellarRewardClaim(claimData);
     } catch (err: unknown) {
       logger.error(
         { err, submissionId, userId },
@@ -241,7 +263,7 @@ export async function processRewardClaim(
         .where(eq(quizSubmissions.id, submissionId));
       throw err;
     }
-    await _applyRewardToDb(submissionId, userId, txHash);
+    await _applyRewardToDb(submissionId, userId, outcome.txHash, outcome.pending);
 
     return true;
   }).then(async (result) => {
@@ -335,9 +357,9 @@ export class RewardService {
       });
 
       // Phase 2 & 3: Stellar invocation then DB update — shared with processRewardClaim.
-      let txHash: string;
+      let outcome: RewardClaimOutcome;
       try {
-        txHash = await _executeStellarRewardClaim(claimData);
+        outcome = await _executeStellarRewardClaim(claimData);
       } catch (err: unknown) {
         if (err instanceof NotFoundError) throw err;
 
@@ -375,9 +397,9 @@ export class RewardService {
         throw new Error("Failed to process on-chain reward");
       }
 
-      await _applyRewardToDb(submissionId, userId, txHash);
+      const { txHash, pending: isPending } = outcome;
+      await _applyRewardToDb(submissionId, userId, txHash, isPending);
 
-      const isPending = txHash === "pending_indexer_confirmation";
       if (isPending) {
         rewardClaimsTotal.inc({ status: "pending" });
         auditLog("reward.pending_confirmation", {

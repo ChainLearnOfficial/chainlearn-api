@@ -77,6 +77,7 @@ export class StellarClientError extends StellarError {
   public readonly httpStatus?: number;
   public readonly resultCodes?: StellarResultCodes;
   public readonly sorobanError?: string;
+  public readonly txHash?: string;
 
   constructor(
     message: string,
@@ -85,6 +86,7 @@ export class StellarClientError extends StellarError {
       httpStatus?: number;
       resultCodes?: StellarResultCodes;
       sorobanError?: string;
+      txHash?: string;
       cause?: unknown;
     },
   ) {
@@ -93,6 +95,7 @@ export class StellarClientError extends StellarError {
     this.httpStatus = details?.httpStatus;
     this.resultCodes = details?.resultCodes;
     this.sorobanError = details?.sorobanError;
+    this.txHash = details?.txHash;
     if (details?.cause !== undefined) {
       this.cause = details.cause;
     }

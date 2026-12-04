@@ -12,6 +12,7 @@ import {
 } from "./resilience.js";
 import { getRequestId } from "../utils/request-context.js";
 import { getHorizonEnvelopeXdr, getHttpStatus, toStellarClientError } from "./errors.js";
+import { StellarClientError } from "../utils/errors.js";
 
 const READ_TIMEOUT_MS = 10_000;
 const WRITE_TIMEOUT_MS = 30_000;
@@ -85,23 +86,36 @@ export class StellarClient {
     txEnvelope: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction,
   ): Promise<StellarSdk.Horizon.HorizonApi.SubmitTransactionResponse> {
     const requestId = getRequestId();
-    logger.debug({ requestId }, "Submitting Stellar transaction");
+    const txHash =
+      typeof txEnvelope.hash === "function"
+        ? txEnvelope.hash().toString("hex")
+        : undefined;
+    logger.debug({ requestId, txHash }, "Submitting Stellar transaction");
     try {
+      // Do not wrap submitTransaction in stellarRetry: a lost response or
+      // timeout after Horizon accepts the envelope would re-submit it, get
+      // tx_bad_seq, and risk double execution. Callers reconcile via txHash.
       const result = await circuitBreakerExecute(() =>
-        stellarRetry.execute(() =>
-          withTimeout(
-            this.horizon.submitTransaction(txEnvelope),
-            WRITE_TIMEOUT_MS,
-          ),
+        withTimeout(
+          this.horizon.submitTransaction(txEnvelope),
+          WRITE_TIMEOUT_MS,
         ),
       );
       logger.info({ requestId, hash: result.hash }, "Transaction submitted successfully");
       return result;
     } catch (err) {
-      const clientError = toStellarClientError(err, "Transaction submission failed");
+      const baseError = toStellarClientError(err, "Transaction submission failed");
+      const clientError = new StellarClientError(baseError.message, baseError.kind, {
+        httpStatus: baseError.httpStatus,
+        resultCodes: baseError.resultCodes,
+        sorobanError: baseError.sorobanError,
+        txHash,
+        cause: baseError.cause ?? err,
+      });
       logger.error(
         {
           requestId,
+          txHash,
           resultCodes: clientError.resultCodes,
           envelope: getHorizonEnvelopeXdr(err),
           kind: clientError.kind,
@@ -182,6 +196,9 @@ export class StellarClient {
       );
       if (result.status === StellarSdk.rpc.Api.GetTransactionStatus.SUCCESS) {
         return { status: "SUCCESS" };
+      }
+      if (result.status === StellarSdk.rpc.Api.GetTransactionStatus.NOT_FOUND) {
+        return { status: "NOT_FOUND" };
       }
       return { status: "FAILED" };
     } catch (err) {

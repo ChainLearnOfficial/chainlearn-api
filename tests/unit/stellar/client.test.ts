@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockHorizon, mockSoroban } = vi.hoisted(() => ({
+const { mockHorizon, mockSoroban, mockStellarRetryExecute } = vi.hoisted(() => ({
   mockHorizon: {
     loadAccount: vi.fn(),
     submitTransaction: vi.fn(),
   },
-  mockSoroban: {},
+  mockSoroban: {
+    getTransaction: vi.fn(),
+  },
+  mockStellarRetryExecute: vi.fn((fn: () => unknown) => fn()),
 }));
 
 vi.mock("../../../src/config/stellar.js", () => ({
@@ -20,14 +23,15 @@ vi.mock("../../../src/utils/logger.js", () => ({
 
 vi.mock("../../../src/stellar/resilience.js", () => ({
   stellarRetry: {
-    execute: vi.fn((fn) => fn()),
+    execute: mockStellarRetryExecute,
   },
   circuitBreakerExecute: vi.fn((fn, _operation) => fn()),
   withTimeout: vi.fn((promise) => promise),
 }));
 
 import { StellarClient } from "../../../src/stellar/client.js";
-import { StellarError } from "../../../src/utils/errors.js";
+import { StellarError, StellarClientError } from "../../../src/utils/errors.js";
+import * as StellarSdk from "@stellar/stellar-sdk";
 
 describe("StellarClient", () => {
   let client: StellarClient;
@@ -82,6 +86,31 @@ describe("StellarClient", () => {
       mockHorizon.submitTransaction.mockRejectedValue(error);
 
       await expect(client.submitTransaction(mockTx)).rejects.toThrow(StellarError);
+    });
+
+    it("does not use stellarRetry and preserves deterministic txHash on failure", async () => {
+      const mockTx = {
+        sign: vi.fn(),
+        hash: vi.fn(() => Buffer.from("abcd1234", "hex")),
+      } as any;
+      mockHorizon.submitTransaction.mockRejectedValue(new Error("socket hang up"));
+
+      await expect(client.submitTransaction(mockTx)).rejects.toMatchObject({
+        txHash: "abcd1234",
+      });
+      expect(mockStellarRetryExecute).not.toHaveBeenCalled();
+      expect(mockHorizon.submitTransaction).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("getTransaction", () => {
+    it("returns NOT_FOUND when Soroban RPC reports NOT_FOUND", async () => {
+      mockSoroban.getTransaction.mockResolvedValue({
+        status: StellarSdk.rpc.Api.GetTransactionStatus.NOT_FOUND,
+      });
+
+      const result = await client.getTransaction("abcd1234");
+      expect(result).toEqual({ status: "NOT_FOUND" });
     });
   });
 });

@@ -5,6 +5,7 @@ const VALID_CONTRACT_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGC
 
 const {
   mockSubmitTransaction,
+  mockGetTransaction,
   mockGetAccount,
   mockSimulateTransaction,
   mockInvalidate,
@@ -12,6 +13,7 @@ const {
   mockContractCall,
 } = vi.hoisted(() => ({
   mockSubmitTransaction: vi.fn(),
+  mockGetTransaction: vi.fn(),
   mockGetAccount: vi.fn(),
   mockSimulateTransaction: vi.fn(),
   mockInvalidate: vi.fn(),
@@ -39,6 +41,7 @@ vi.mock("../../../src/config/index.js", () => ({
 vi.mock("../../../src/stellar/client.js", () => ({
   stellarClient: {
     submitTransaction: mockSubmitTransaction,
+    getTransaction: mockGetTransaction,
     getAccount: mockGetAccount,
   },
 }));
@@ -94,6 +97,7 @@ vi.mock("@stellar/stellar-sdk", async () => {
       assembleTransaction: vi.fn().mockReturnValue({
         build: vi.fn().mockReturnValue({
           sign: vi.fn(),
+          hash: vi.fn(() => Buffer.from("deadbeef", "hex")),
         }),
       }),
     },
@@ -137,5 +141,69 @@ describe("invokeContract", () => {
     };
     sdk.rpc.Api.isSimulationError = vi.fn().mockReturnValue(false);
     expect(sdk.rpc.Api.isSimulationError({} as never)).toBe(false);
+  });
+
+  it("returns txHash without re-issuing when submission times out but tx landed on-chain", async () => {
+    const { TimeoutError } = await import("../../../src/utils/resilience.js");
+    mockSubmitTransaction.mockRejectedValueOnce(new TimeoutError("Operation timed out after 30000ms"));
+    mockGetTransaction.mockResolvedValueOnce({ status: "SUCCESS" });
+
+    const result = await invokeContract(VALID_CONTRACT_ID, "claim_reward", []);
+
+    expect(result).toBe("deadbeef");
+    expect(mockSubmitTransaction).toHaveBeenCalledTimes(1);
+    expect(mockGetTransaction).toHaveBeenCalledWith("deadbeef");
+    expect(mockInvalidate).not.toHaveBeenCalled();
+  });
+
+  it("returns txHash without re-issuing when bad_seq occurs after tx already landed on-chain", async () => {
+    const { StellarClientError } = await import("../../../src/utils/errors.js");
+    mockSubmitTransaction.mockRejectedValueOnce(
+      new StellarClientError("Transaction failed", "horizon", {
+        httpStatus: 400,
+        resultCodes: { transaction: "tx_bad_seq" },
+        txHash: "deadbeef",
+      }),
+    );
+    mockGetTransaction.mockResolvedValueOnce({ status: "SUCCESS" });
+
+    const result = await invokeContract(VALID_CONTRACT_ID, "mint_credential", []);
+
+    expect(result).toBe("deadbeef");
+    expect(mockSubmitTransaction).toHaveBeenCalledTimes(1);
+    expect(mockGetTransaction).toHaveBeenCalledWith("deadbeef");
+    expect(mockInvalidate).not.toHaveBeenCalled();
+  });
+
+  it("retries with fresh sequence only when bad_seq tx is provably NOT_FOUND", async () => {
+    const { StellarClientError } = await import("../../../src/utils/errors.js");
+    mockSubmitTransaction
+      .mockRejectedValueOnce(
+        new StellarClientError("Transaction failed", "horizon", {
+          httpStatus: 400,
+          resultCodes: { transaction: "tx_bad_seq" },
+          txHash: "deadbeef",
+        }),
+      )
+      .mockResolvedValueOnce({ hash: "freshhash123" });
+    mockGetTransaction.mockResolvedValueOnce({ status: "NOT_FOUND" });
+
+    const result = await invokeContract(VALID_CONTRACT_ID, "claim_reward", []);
+
+    expect(result).toBe("freshhash123");
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+    expect(mockSubmitTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves txHash and does not re-issue when timeout occurs and tx is NOT_FOUND yet", async () => {
+    const { TimeoutError } = await import("../../../src/utils/resilience.js");
+    mockSubmitTransaction.mockRejectedValueOnce(new TimeoutError("Operation timed out after 30000ms"));
+    mockGetTransaction.mockResolvedValueOnce({ status: "NOT_FOUND" });
+
+    await expect(invokeContract(VALID_CONTRACT_ID, "claim_reward", [])).rejects.toMatchObject({
+      txHash: "deadbeef",
+    });
+    expect(mockSubmitTransaction).toHaveBeenCalledTimes(1);
+    expect(mockInvalidate).not.toHaveBeenCalled();
   });
 });

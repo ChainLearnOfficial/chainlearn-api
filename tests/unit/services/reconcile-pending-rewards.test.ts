@@ -60,7 +60,7 @@ vi.mock("../../../src/stellar/client.js", () => ({
 }));
 
 vi.mock("../../../src/utils/logger.js", () => ({
-  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -83,9 +83,17 @@ describe("reconcilePendingRewards (#207)", () => {
     mockUpdate.mockReturnValue({ set: mockSet });
     mockSet.mockReturnValue({ where: mockWhere });
     mockWhere.mockResolvedValue([]);
-    mockTransaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({
-      update: vi.fn().mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) }),
-    }));
+    mockTransaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+      fn({
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([{ id: "sub-1" }]),
+            }),
+          }),
+        }),
+      })
+    );
   });
 
   it("grants credits when Horizon confirms the transaction as SUCCESS", async () => {
@@ -192,5 +200,63 @@ describe("reconcilePendingRewards (#207)", () => {
 
     expect(mockGetTransaction).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("does not credit user when conditional reward_claimed=false update matches zero rows", async () => {
+    const pendingChain = buildSelectChain([
+      { id: "sub-dup", userId: "user-dup", txHash: "txdup" },
+    ]);
+    const badSeqChain = buildSelectChain([]);
+
+    let callCount = 0;
+    vi.mocked(db.select).mockImplementation(() => {
+      callCount++;
+      return (callCount === 1 ? pendingChain : badSeqChain) as any;
+    });
+
+    const txUpdate = vi.fn().mockReturnValue({
+      set: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    });
+    mockTransaction.mockImplementationOnce(async (fn: (tx: unknown) => unknown) =>
+      fn({ update: txUpdate })
+    );
+    mockGetTransaction.mockResolvedValue({ status: "SUCCESS" });
+
+    await reconcilePendingRewards();
+
+    // Only quizSubmissions update runs; users credit update is skipped
+    expect(txUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips overlapping reconcilePendingRewards invocations while a tick is in flight", async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const pendingChain = {
+      from: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockImplementation(() => gate.then(() => [])),
+    };
+    const emptyChain = buildSelectChain([]);
+
+    let callCount = 0;
+    vi.mocked(db.select).mockImplementation(() => {
+      callCount++;
+      return (callCount <= 2 ? pendingChain : emptyChain) as any;
+    });
+
+    const first = reconcilePendingRewards();
+    const second = reconcilePendingRewards();
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    // Second concurrent call skipped before querying DB
+    expect(db.select).toHaveBeenCalledTimes(2);
   });
 });

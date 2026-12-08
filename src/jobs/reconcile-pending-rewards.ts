@@ -16,12 +16,19 @@ import { db } from "../config/database.js";
 import { quizSubmissions, users } from "../database/schema.js";
 import { stellarClient } from "../stellar/client.js";
 import { logger } from "../utils/logger.js";
+import { REWARD_AMOUNT } from "../modules/rewards/reward.constants.js";
 
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1_000; // 5 minutes
 const BATCH_LIMIT = 50;
-const REWARD_AMOUNT = 10;
+let isReconcileRunning = false;
 
 export async function reconcilePendingRewards(): Promise<void> {
+  if (isReconcileRunning) {
+    logger.debug("Reconcile tick skipped because previous run is still in progress");
+    return;
+  }
+
+  isReconcileRunning = true;
   let reconciled = 0;
   let failed = 0;
 
@@ -60,19 +67,36 @@ export async function reconcilePendingRewards(): Promise<void> {
           const txResult = await stellarClient.getTransaction(submission.txHash!);
 
           if (txResult.status === "SUCCESS") {
-            await db.transaction(async (tx) => {
-              await tx
+            const claimed = await db.transaction(async (tx) => {
+              const updated = await tx
                 .update(quizSubmissions)
-                .set({ rewardClaimed: true, rewardPending: false })
-                .where(eq(quizSubmissions.id, submission.id));
+                .set({
+                  rewardClaimed: true,
+                  rewardPending: false,
+                  rewardAmount: REWARD_AMOUNT,
+                })
+                .where(
+                  and(
+                    eq(quizSubmissions.id, submission.id),
+                    eq(quizSubmissions.rewardClaimed, false)
+                  )
+                )
+                .returning({ id: quizSubmissions.id });
+
+              if (updated.length === 0) {
+                return false;
+              }
 
               await tx
                 .update(users)
                 .set({ credits: sql`${users.credits} + ${REWARD_AMOUNT}` })
                 .where(eq(users.id, submission.userId));
+              return true;
             });
-            reconciled++;
-            logger.info({ submissionId: submission.id, txHash: submission.txHash }, "Pending reward confirmed on-chain");
+            if (claimed) {
+              reconciled++;
+              logger.info({ submissionId: submission.id, txHash: submission.txHash }, "Pending reward confirmed on-chain");
+            }
           } else {
             // Transaction failed or was not found — release pending so it can be retried.
             await db
@@ -106,6 +130,8 @@ export async function reconcilePendingRewards(): Promise<void> {
     }
   } catch (err) {
     logger.error({ err }, "Reconcile pending rewards job failed");
+  } finally {
+    isReconcileRunning = false;
   }
 }
 

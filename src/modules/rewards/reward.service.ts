@@ -46,7 +46,7 @@ import {
 import { NotFoundError, ValidationError } from "../../utils/errors.js";
 import { DeductCreditsDto } from './dto/deduct-credits.dto';
 
-const REWARD_AMOUNT = 10; // credits per passed quiz
+import { REWARD_AMOUNT } from "./reward.constants.js";
 
 export async function selectSubmissionForUpdate(
   tx: Parameters<typeof db.transaction>[0] extends (arg: infer T) => any ? T : never,

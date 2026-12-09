@@ -86,8 +86,8 @@ describe("Retry Queue", () => {
     vi.clearAllMocks();
   });
 
-  afterEach(() => {
-    stopRetryProcessor();
+  afterEach(async () => {
+    await stopRetryProcessor(50);
   });
 
   it("should enqueue a reward job scored for immediate processing", async () => {
@@ -347,5 +347,77 @@ describe("Retry Queue", () => {
       0,
       2
     );
+  });
+
+  describe("graceful shutdown drain (#870)", () => {
+    it("waits for an in-flight batch to finish before stopRetryProcessor resolves", async () => {
+      const job = jobPayload({ id: "job-drain-1", submissionId: "sub-drain-1" });
+      mockRedis.eval.mockResolvedValueOnce([JSON.stringify(job)]);
+
+      let releaseJob!: () => void;
+      const jobStarted = new Promise<void>((resolve) => {
+        const startPromise = startRetryProcessor(async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseJob = done;
+          });
+          return true;
+        });
+        void startPromise;
+      });
+
+      await jobStarted;
+
+      let stopResolved = false;
+      const stopPromise = stopRetryProcessor(1_000).then(() => {
+        stopResolved = true;
+      });
+
+      // Flush microtasks — stop must still be waiting on the in-flight job.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(stopResolved).toBe(false);
+
+      releaseJob();
+      await stopPromise;
+      expect(stopResolved).toBe(true);
+      // Succeeded cleanly, so no requeue was needed.
+      expect(mockRedis.zadd).not.toHaveBeenCalled();
+    });
+
+    it("bounds drain wait and requeues still-in-flight jobs so none are dropped on shutdown", async () => {
+      const job = jobPayload({ id: "job-timeout-1", submissionId: "sub-timeout-1", retryCount: 1 });
+      mockRedis.eval.mockResolvedValueOnce([JSON.stringify(job)]);
+
+      let releaseStuck!: () => void;
+      const jobStarted = new Promise<void>((resolve) => {
+        const startPromise = startRetryProcessor(async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseStuck = done;
+          });
+          return false;
+        });
+        void startPromise;
+      });
+
+      await jobStarted;
+
+      // Stop with a short deadline so shutdown does not hang.
+      await stopRetryProcessor(25);
+
+      // The job must have been requeued to Redis before stopRetryProcessor returned.
+      expect(mockRedis.zadd).toHaveBeenCalledTimes(1);
+      const [key, , payloadStr] = zaddCallArgs(0);
+      expect(key).toBe("chainlearn:retry:rewards");
+      const requeued = JSON.parse(payloadStr);
+      expect(requeued.submissionId).toBe("sub-timeout-1");
+      expect(requeued.retryCount).toBe(2);
+
+      // Clean up the dangling promise and confirm it does not double-requeue.
+      releaseStuck();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(mockRedis.zadd).toHaveBeenCalledTimes(1);
+    });
   });
 });

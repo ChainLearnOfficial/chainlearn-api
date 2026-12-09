@@ -107,9 +107,13 @@ export async function requeueReward(job: RetryJob): Promise<void> {
   await redis.zadd(QUEUE_KEY, readyAt, JSON.stringify(updated));
 }
 
+const DEFAULT_STOP_DRAIN_TIMEOUT_MS = 5_000;
+
 let processorRunning = false;
 let processorTimer: ReturnType<typeof setTimeout> | null = null;
 let processorGeneration = 0;
+let activeBatchPromise: Promise<void> | null = null;
+const inFlightJobs = new Set<RetryJob>();
 
 export async function startRetryProcessor(
   processFn: (job: RetryJob) => Promise<boolean>
@@ -121,29 +125,51 @@ export async function startRetryProcessor(
   const tick = async () => {
     if (generation !== processorGeneration) return;
     let batchWasFull = false;
-    try {
-      const jobs = await dequeueReadyBatch(BATCH_SIZE);
-      batchWasFull = jobs.length === BATCH_SIZE;
+    const batchPromise = (async () => {
+      try {
+        const jobs = await dequeueReadyBatch(BATCH_SIZE);
+        batchWasFull = jobs.length === BATCH_SIZE;
 
-      await Promise.allSettled(
-        jobs.map(async (job) => {
-          try {
-            const success = await processFn(job);
-            if (!success) {
-              await requeueReward(job);
+        for (const job of jobs) {
+          inFlightJobs.add(job);
+        }
+
+        await Promise.allSettled(
+          jobs.map(async (job) => {
+            try {
+              const success = await processFn(job);
+              if (!success) {
+                if (inFlightJobs.delete(job)) {
+                  await requeueReward(job);
+                }
+              } else {
+                inFlightJobs.delete(job);
+              }
+            } catch (err) {
+              logger.error(
+                { err, submissionId: job.submissionId },
+                "Retry job processing threw an error"
+              );
+              if (inFlightJobs.delete(job)) {
+                await requeueReward(job);
+              }
             }
-          } catch (err) {
-            logger.error(
-              { err, submissionId: job.submissionId },
-              "Retry job processing threw an error"
-            );
-            await requeueReward(job);
-          }
-        })
-      );
-    } catch (err) {
-      logger.error({ err }, "Retry processor tick failed");
+          })
+        );
+      } catch (err) {
+        logger.error({ err }, "Retry processor tick failed");
+      }
+    })();
+
+    activeBatchPromise = batchPromise;
+    try {
+      await batchPromise;
+    } finally {
+      if (activeBatchPromise === batchPromise) {
+        activeBatchPromise = null;
+      }
     }
+
     if (generation === processorGeneration) {
       // Drain immediately while a batch is full (likely more ready jobs
       // waiting); otherwise fall back to normal polling.
@@ -155,13 +181,59 @@ export async function startRetryProcessor(
   logger.info("Retry processor started");
 }
 
-export function stopRetryProcessor(): void {
+/**
+ * Stop the retry processor and wait for any in-flight batch to finish before
+ * returning (#870). Bounded by `timeoutMs` so graceful shutdown cannot hang;
+ * any jobs still in flight when the deadline expires are requeued to Redis
+ * while it is still open so they are never silently dropped.
+ */
+export async function stopRetryProcessor(
+  timeoutMs: number = DEFAULT_STOP_DRAIN_TIMEOUT_MS
+): Promise<void> {
   processorRunning = false;
   processorGeneration++;
   if (processorTimer) {
     clearTimeout(processorTimer);
     processorTimer = null;
   }
+
+  if (activeBatchPromise) {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, timeoutMs);
+    });
+
+    await Promise.race([activeBatchPromise, timeoutPromise]);
+    if (timer) {
+      clearTimeout(timer);
+    }
+
+    if (timedOut && inFlightJobs.size > 0) {
+      const remaining = Array.from(inFlightJobs);
+      inFlightJobs.clear();
+      logger.warn(
+        { count: remaining.length, timeoutMs },
+        "Retry processor drain timed out during shutdown — requeuing in-flight jobs"
+      );
+      await Promise.allSettled(
+        remaining.map(async (job) => {
+          try {
+            await requeueReward(job);
+          } catch (err) {
+            logger.error(
+              { err, submissionId: job.submissionId },
+              "Failed to requeue in-flight retry job during shutdown"
+            );
+          }
+        })
+      );
+    }
+  }
+
   logger.info("Retry processor stopped");
 }
 

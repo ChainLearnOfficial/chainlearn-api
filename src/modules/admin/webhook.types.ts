@@ -76,6 +76,15 @@ export interface WebhookResponse {
   updatedAt: Date;
 }
 
+/**
+ * Response returned when creating a webhook.
+ * Includes the generated HMAC signing secret exactly once; it cannot be
+ * retrieved from subsequent get/list endpoints (use rotateSecret to issue a new one).
+ */
+export interface CreateWebhookResponse extends WebhookResponse {
+  secret: string;
+}
+
 export interface WebhookAttemptResponse {
   id: string;
   webhookId: string;

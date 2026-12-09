@@ -13,7 +13,7 @@ vi.mock("../../../src/modules/courses/course.service.js", () => ({
   courseService: { listCourses: mockListCourses },
 }));
 
-import { warmCourseCache } from "../../../src/cache/warmer.js";
+import { warmCourseCache, COURSE_CACHE_WARM_INTERVAL_MS, COURSE_LIST_CACHE_TTL_SECONDS } from "../../../src/cache/warmer.js";
 import { logger } from "../../../src/utils/logger.js";
 
 describe("warmCourseCache", () => {
@@ -116,5 +116,13 @@ describe("warmCourseCache", () => {
     mockListCourses.mockRejectedValue("non-Error rejection value");
 
     await expect(warmCourseCache()).resolves.toBeUndefined();
+  });
+});
+
+describe("cache warmer interval vs TTL (#868)", () => {
+  it("derives the warmer interval from the shared TTL and re-warms strictly before expiry", () => {
+    expect(COURSE_LIST_CACHE_TTL_SECONDS).toBeGreaterThan(0);
+    expect(COURSE_CACHE_WARM_INTERVAL_MS).toBeGreaterThan(0);
+    expect(COURSE_CACHE_WARM_INTERVAL_MS).toBeLessThan(COURSE_LIST_CACHE_TTL_SECONDS * 1000);
   });
 });

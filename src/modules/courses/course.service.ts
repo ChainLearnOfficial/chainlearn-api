@@ -553,6 +553,7 @@ export class CourseService {
   async enroll(
     userId: string,
     courseId: string,
+    referralCode?: string,
   ): Promise<{ contentHashMismatch: boolean }> {
     let storedContentHash: string | null = null;
 
@@ -602,6 +603,11 @@ export class CourseService {
 
         await tx.insert(enrollments).values({ userId, courseId });
       });
+
+      // Credit referral attribution after successful enrollment insert (#833)
+      if (referralCode) {
+        await this.trackReferralEnrollment(referralCode, courseId, userId);
+      }
 
       // Remove from waitlist if enrolled successfully
       await waitlistService.removeFromWaitlist(userId, courseId);

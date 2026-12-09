@@ -67,7 +67,21 @@ export class TimeoutError extends Error {
 }
 
 export function isCircuitBreakerError(err: unknown): boolean {
-  return err instanceof CircuitBreakerOpenError;
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && current != null; depth++) {
+    if (
+      current instanceof CircuitBreakerOpenError ||
+      current instanceof TimeoutError
+    ) {
+      return true;
+    }
+    if (current instanceof Error && "cause" in current) {
+      current = (current as Error & { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
 }
 
 export interface CircuitBreaker {

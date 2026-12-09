@@ -745,6 +745,14 @@ export interface QuizAttemptsResult {
 
 export const reorderModulesSchema = z.object({
   moduleIds: z.array(z.string().min(1).max(100)).min(1).max(100),
+}).superRefine((data, ctx) => {
+  if (new Set(data.moduleIds).size !== data.moduleIds.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["moduleIds"],
+      message: "Module IDs must not contain duplicates",
+    });
+  }
 });
 
 export type ReorderModulesBody = z.infer<typeof reorderModulesSchema>;

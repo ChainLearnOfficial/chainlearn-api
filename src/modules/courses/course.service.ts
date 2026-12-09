@@ -3102,6 +3102,12 @@ export class CourseService {
     const existingIds = new Set(existingModules.map((m) => m.id));
     const providedIds = new Set(moduleIds);
 
+    if (providedIds.size !== moduleIds.length) {
+      throw new ValidationError({
+        moduleIds: ["Module IDs must not contain duplicates"],
+      });
+    }
+
     if (existingIds.size !== providedIds.size) {
       throw new ForbiddenError(
         "Module IDs do not match the course's modules",

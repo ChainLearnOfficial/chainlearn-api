@@ -83,6 +83,8 @@ vi.mock("../../../src/utils/lock.js", () => ({
 import { db } from "../../../src/config/database.js";
 import { processRewardClaim, selectSubmissionForUpdate } from "../../../src/modules/rewards/reward.service.js";
 import { invokeContract } from "../../../src/stellar/transactions.js";
+import { rewardClaimsTotal } from "../../../src/metrics/index.js";
+import { rewardService } from "../../../src/modules/rewards/reward.service.js";
 
 const mockDb = vi.mocked(db);
 
@@ -268,5 +270,99 @@ describe("processRewardClaim", () => {
     await expect(
       processRewardClaim("sub-1", "user-1")
     ).rejects.toThrow("Stellar error");
+  });
+});
+
+describe("rewardClaimsTotal metrics (#867)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function setupValidClaimTx(submissionOverrides: Record<string, unknown> = {}) {
+    const submission = {
+      id: "sub-metric-1",
+      userId: "user-metric-1",
+      quizId: "quiz-metric-1",
+      score: 4,
+      rewardClaimed: false,
+      rewardPending: false,
+      rewardFailed: false,
+      ...submissionOverrides,
+    };
+    const quiz = {
+      id: "quiz-metric-1",
+      questions: [1, 2, 3, 4],
+    };
+    const user = {
+      id: "user-metric-1",
+      stellarAddress: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    };
+    const selectResults = [[submission], [quiz], [user]];
+    mockDb.transaction.mockImplementation(async (fn: Function) => {
+      const tx: any = {};
+      for (const result of selectResults) {
+        const chain = {
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              for: vi.fn().mockResolvedValue(result),
+              then: (r: ThenCallback) => Promise.resolve(result).then(r),
+            }),
+            then: (r: ThenCallback) => Promise.resolve(result).then(r),
+          }),
+          then: (r: ThenCallback) => Promise.resolve(result).then(r),
+        };
+        tx.select = tx.select
+          ? tx.select.mockReturnValueOnce(chain)
+          : vi.fn().mockReturnValueOnce(chain);
+      }
+      tx.update = vi.fn().mockReturnValue(fakeUpdateBuilder());
+      tx.insert = vi.fn().mockReturnValue({
+        values: vi.fn().mockResolvedValue(undefined),
+      });
+      return fn(tx);
+    });
+    mockDb.update.mockReturnValue(fakeUpdateBuilder());
+  }
+
+  it("increments rewardClaimsTotal with status=success in processRewardClaim", async () => {
+    setupValidClaimTx();
+    vi.mocked(invokeContract).mockResolvedValueOnce("tx-hash-ok");
+
+    const ok = await processRewardClaim("sub-metric-1", "user-metric-1");
+
+    expect(ok).toBe(true);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledTimes(1);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledWith({ status: "success" });
+  });
+
+  it("increments rewardClaimsTotal with status=pending when txHash is pending_indexer_confirmation", async () => {
+    setupValidClaimTx();
+    vi.mocked(invokeContract).mockResolvedValueOnce("pending_indexer_confirmation");
+
+    const ok = await processRewardClaim("sub-metric-1", "user-metric-1");
+
+    expect(ok).toBe(true);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledTimes(1);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledWith({ status: "pending" });
+  });
+
+  it("increments rewardClaimsTotal with status=failed in processRewardClaim before rethrowing", async () => {
+    setupValidClaimTx();
+    vi.mocked(invokeContract).mockRejectedValueOnce(new Error("horizon down"));
+
+    await expect(processRewardClaim("sub-metric-1", "user-metric-1")).rejects.toThrow("horizon down");
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledTimes(1);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledWith({ status: "failed" });
+  });
+
+  it("increments rewardClaimsTotal with status=failed on claimReward error path", async () => {
+    setupValidClaimTx();
+    vi.mocked(invokeContract).mockRejectedValueOnce(new Error("tx rejected"));
+
+    await expect(rewardService.claimReward("user-metric-1", "sub-metric-1")).rejects.toThrow(
+      "Failed to process on-chain reward"
+    );
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledTimes(1);
+    expect(rewardClaimsTotal.inc).toHaveBeenCalledWith({ status: "failed" });
   });
 });

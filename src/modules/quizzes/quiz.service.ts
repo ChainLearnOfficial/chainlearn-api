@@ -233,6 +233,10 @@ export class QuizService {
           throw new ForbiddenError("This quiz has been archived");
         }
 
+        if (quiz.generatedFor && quiz.generatedFor !== userId) {
+          throw new ForbiddenError("You can only submit quizzes generated for you");
+        }
+
         const enrollment = await tx.query.enrollments.findFirst({
           where: and(
             eq(enrollments.userId, userId),

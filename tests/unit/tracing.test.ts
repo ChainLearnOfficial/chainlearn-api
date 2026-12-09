@@ -79,17 +79,63 @@ describe("Tracing", () => {
     expect(NodeSDK).not.toHaveBeenCalled();
   });
 
-  it("should use custom endpoint if provided", () => {
-    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://custom:4318/v1/traces";
+  it("should match OTEL_SDK_DISABLED case-insensitively", () => {
+    process.env.OTEL_SDK_DISABLED = "TRUE";
+
+    initTracing("test-service");
+
+    expect(NodeSDK).not.toHaveBeenCalled();
+  });
+
+  it("should append /v1/traces when OTEL_EXPORTER_OTLP_ENDPOINT is a base URL", () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://collector:4318";
 
     initTracing("custom-service");
 
     expect(NodeSDK).toHaveBeenCalled();
     expect(OTLPTraceExporter).toHaveBeenCalledWith({
+      url: "http://collector:4318/v1/traces",
+    });
+
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  });
+
+  it("should normalize trailing slashes on OTEL_EXPORTER_OTLP_ENDPOINT", () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://collector:4318///";
+
+    initTracing("custom-service");
+
+    expect(OTLPTraceExporter).toHaveBeenCalledWith({
+      url: "http://collector:4318/v1/traces",
+    });
+
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  });
+
+  it("should not duplicate /v1/traces if already present on OTEL_EXPORTER_OTLP_ENDPOINT", () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://custom:4318/v1/traces";
+
+    initTracing("custom-service");
+
+    expect(OTLPTraceExporter).toHaveBeenCalledWith({
       url: "http://custom:4318/v1/traces",
     });
 
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  });
+
+  it("should prefer OTEL_EXPORTER_OTLP_TRACES_ENDPOINT as full URL", () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://collector:4318";
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://traces:4318/custom/path";
+
+    initTracing("custom-service");
+
+    expect(OTLPTraceExporter).toHaveBeenCalledWith({
+      url: "http://traces:4318/custom/path",
+    });
+
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
   });
 
   it("should default to the local collector endpoint when none is set", () => {

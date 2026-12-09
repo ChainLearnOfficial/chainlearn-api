@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /**
- * #607: config/redis.ts constructs a single ioredis client from
+ * #607 / #820: config/redis.ts constructs a single ioredis client from
  * config.REDIS_URL at import time (same memoize-on-import pattern as
  * config/index.ts), so each case resets the module registry and re-imports
  * with a fresh env/mock rather than relying on the already-imported client.
@@ -18,8 +18,10 @@ vi.mock("ioredis", () => ({
   default: RedisConstructorMock,
 }));
 
+const mockLogger = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+
 vi.mock("../../../src/utils/logger.js", () => ({
-  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  logger: mockLogger,
 }));
 
 async function loadRedisConfig(env: Record<string, string | undefined> = {}) {
@@ -27,6 +29,9 @@ async function loadRedisConfig(env: Record<string, string | undefined> = {}) {
   RedisConstructorMock.mockClear();
   mockRedisInstance.on.mockClear();
   mockRedisInstance.quit.mockClear();
+  mockLogger.info.mockClear();
+  mockLogger.error.mockClear();
+  mockLogger.warn.mockClear();
 
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) {
@@ -40,7 +45,7 @@ async function loadRedisConfig(env: Record<string, string | undefined> = {}) {
   return import("../../../src/config/redis.js");
 }
 
-describe("config/redis.ts (#607)", () => {
+describe("config/redis.ts (#607, #820)", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
   });
@@ -101,15 +106,32 @@ describe("config/redis.ts (#607)", () => {
       expect(options.retryStrategy(10)).toBe(2000);
     });
 
-    it("gives up (returns null) after more than 10 attempts", async () => {
+    it("keeps retrying indefinitely with bounded 2000ms delay during prolonged outages", async () => {
       await loadRedisConfig();
 
       const options = RedisConstructorMock.mock.calls[0]![1] as {
         retryStrategy: (times: number) => number | null;
       };
 
-      expect(options.retryStrategy(10)).not.toBeNull();
-      expect(options.retryStrategy(11)).toBeNull();
+      expect(options.retryStrategy(11)).toBe(2000);
+      expect(options.retryStrategy(25)).toBe(2000);
+      expect(options.retryStrategy(100)).toBe(2000);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        { attempt: 11, delayMs: 2000 },
+        "Redis reconnecting"
+      );
+    });
+
+    it("stops reconnecting (returns null) once explicit shutdown begins", async () => {
+      const { closeRedis } = await loadRedisConfig();
+
+      const options = RedisConstructorMock.mock.calls[0]![1] as {
+        retryStrategy: (times: number) => number | null;
+      };
+
+      await closeRedis();
+      expect(options.retryStrategy(1)).toBeNull();
+      expect(options.retryStrategy(50)).toBeNull();
     });
   });
 

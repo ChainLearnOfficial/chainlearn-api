@@ -264,7 +264,7 @@ export class CourseService {
 
       cachedData = { courses: mappedCourses, total: totalResult.value };
 
-      await cacheSet(cacheKeyString, cachedData, 30);
+      await cacheSet(cacheKeyString, cachedData, COURSE_LIST_CACHE_TTL_SECONDS);
     }
 
     const finalCourses: CourseSummary[] = cachedData.courses.map((course) => ({

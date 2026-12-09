@@ -88,12 +88,13 @@ export class CourseController {
    * Enroll the authenticated user in a course.
    */
   async enroll(
-    request: FastifyRequest<{ Params: CourseIdParams }>,
+    request: FastifyRequest<{ Params: CourseIdParams; Querystring?: EnrollCourseQuery }>,
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
+    const ref = request.query?.ref;
     const { authUser } = request as AuthenticatedRequest;
-    const { contentHashMismatch } = await courseService.enroll(authUser.id, id);
+    const { contentHashMismatch } = await courseService.enroll(authUser.id, id, ref);
 
     if (contentHashMismatch) {
       reply.header(

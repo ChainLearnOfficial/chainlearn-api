@@ -16,14 +16,15 @@ const JWT_DENYLIST_PREFIX = "jwt:revoked:";
  * Redis automatically cleans up entries that would already be expired.
  */
 export async function revokeToken(jti: string, ttlSeconds: number): Promise<void> {
-  await redis.setex(`${JWT_DENYLIST_PREFIX}${jti}`, ttlSeconds, "1");
+  const effectiveTtl = Math.max(1, Math.floor(ttlSeconds));
+  await redis.setex(`${JWT_DENYLIST_PREFIX}${jti}`, effectiveTtl, "1");
   logger.info({ jti }, "JWT revoked");
 }
 
 /**
  * Returns true if the given jti is in the Redis denylist (token was revoked).
  */
-async function isTokenRevoked(jti: string | undefined): Promise<boolean> {
+export async function isTokenRevoked(jti: string | undefined): Promise<boolean> {
   if (!jti) return false;
   const val = await redis.get(`${JWT_DENYLIST_PREFIX}${jti}`);
   return val !== null;

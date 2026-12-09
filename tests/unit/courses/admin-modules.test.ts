@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../../../src/config/database.js", () => {
-  const mockDb = { select: vi.fn(), update: vi.fn(), transaction: vi.fn() };
+  const mockDb = { select: vi.fn(), update: vi.fn(), transaction: vi.fn(), query: { courses: { findFirst: vi.fn() } } };
   return { db: mockDb };
 });
 
@@ -32,6 +32,8 @@ vi.mock("../../../src/config/index.js", () => ({
 
 import { db } from "../../../src/config/database.js";
 import { courseService } from "../../../src/modules/courses/course.service.js";
+import { reorderModulesSchema } from "../../../src/modules/courses/course.types.js";
+import { ValidationError } from "../../../src/utils/errors.js";
 
 const mockDb = vi.mocked(db);
 
@@ -135,5 +137,57 @@ describe("CourseService — admin module management (#304)", () => {
     await expect(courseService.deleteModule("course-1", "missing")).rejects.toThrow(
       "Module not found",
     );
+  });
+
+  describe("reorderModules duplicate ID protection (#861)", () => {
+    it("rejects duplicate module IDs in reorderModulesSchema", () => {
+      const invalid = reorderModulesSchema.safeParse({
+        moduleIds: ["m1", "m2", "m2"],
+      });
+      expect(invalid.success).toBe(false);
+
+      const valid = reorderModulesSchema.safeParse({
+        moduleIds: ["m2", "m1"],
+      });
+      expect(valid.success).toBe(true);
+    });
+
+    it("rejects duplicate module IDs in courseService.reorderModules without writing to DB", async () => {
+      const course = {
+        id: "course-1",
+        modules: [
+          { id: "m1", title: "A", description: "", order: 0 },
+          { id: "m2", title: "B", description: "", order: 1 },
+        ],
+      };
+      (mockDb as any).query.courses.findFirst.mockResolvedValueOnce(course);
+
+      await expect(
+        courseService.reorderModules("course-1", ["m1", "m2", "m2"]),
+      ).rejects.toBeInstanceOf(ValidationError);
+
+      expect(mockDb.update).not.toHaveBeenCalled();
+    });
+
+    it("accepts a valid permutation and updates module order", async () => {
+      const course = {
+        id: "course-1",
+        modules: [
+          { id: "m1", title: "A", description: "", order: 0 },
+          { id: "m2", title: "B", description: "", order: 1 },
+        ],
+      };
+      (mockDb as any).query.courses.findFirst.mockResolvedValueOnce(course);
+      mockDb.select.mockReturnValue(selectChain([course]));
+      const setMock = vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+      mockDb.update.mockReturnValue({ set: setMock } as any);
+
+      const reordered = await courseService.reorderModules("course-1", ["m2", "m1"]);
+      expect(reordered).toEqual([
+        { id: "m2", title: "B", description: "", order: 0 },
+        { id: "m1", title: "A", description: "", order: 1 },
+      ]);
+      expect(setMock).toHaveBeenCalledWith({ modules: reordered });
+    });
   });
 });

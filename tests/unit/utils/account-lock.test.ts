@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { withAccountLock } from "../../../src/utils/account-lock.js";
+import {
+  withAccountLock,
+  ACCOUNT_LOCK_MAX_HOLD_MS,
+  ACCOUNT_LOCK_TIMEOUT_MS,
+} from "../../../src/utils/account-lock.js";
+import { AccountLockTimeoutError } from "../../../src/utils/errors.js";
 
 describe("withAccountLock (#589)", () => {
   it("acquires the lock and resolves with the wrapped function's result", async () => {
@@ -78,12 +83,40 @@ describe("withAccountLock (#589)", () => {
       // the `expect(...).rejects` assertion below attaches its own handler.
       waiter.catch(() => {});
 
-      await vi.advanceTimersByTimeAsync(10_001);
+      await vi.advanceTimersByTimeAsync(ACCOUNT_LOCK_TIMEOUT_MS + 1);
 
-      await expect(waiter).rejects.toThrow();
+      await expect(waiter).rejects.toBeInstanceOf(AccountLockTimeoutError);
 
       releaseHeld();
       await holder;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("configures queue-wait timeout strictly greater than the critical-section max hold budget (#866)", () => {
+    expect(ACCOUNT_LOCK_TIMEOUT_MS).toBeGreaterThan(ACCOUNT_LOCK_MAX_HOLD_MS);
+  });
+
+  it("allows a queued caller to wait past 10s when a slow holder succeeds within the critical-section budget (#866)", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseHolder!: () => void;
+      const slowHolder = withAccountLock("GSLOW_OK", async () => {
+        await new Promise<void>((resolve) => {
+          releaseHolder = resolve;
+        });
+        return "holder-done";
+      });
+      const queuedCaller = withAccountLock("GSLOW_OK", async () => "waiter-done");
+
+      // Advance well past the old 10s timeout, still within ACCOUNT_LOCK_MAX_HOLD_MS.
+      await vi.advanceTimersByTimeAsync(35_000);
+      releaseHolder();
+
+      const [first, second] = await Promise.all([slowHolder, queuedCaller]);
+      expect(first).toBe("holder-done");
+      expect(second).toBe("waiter-done");
     } finally {
       vi.useRealTimers();
     }

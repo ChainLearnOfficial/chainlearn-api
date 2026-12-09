@@ -38,3 +38,6 @@ export function circuitBreakerExecute<T>(fn: () => Promise<T>, operation: Stella
 }
 
 export { withTimeout, isCircuitBreakerError, CircuitState, CircuitBreakerOpenError, TimeoutError };
+
+/** Explicit timeout for Soroban simulateTransaction RPC calls (#866). */
+export const SIMULATE_TIMEOUT_MS = 10_000;

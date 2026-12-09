@@ -9,6 +9,8 @@ import {
   stellarRetry,
   circuitBreakerExecute,
   withTimeout,
+  CircuitBreakerOpenError,
+  TimeoutError,
 } from "./resilience.js";
 import { getRequestId } from "../utils/request-context.js";
 import { getHorizonEnvelopeXdr, getHttpStatus, toStellarClientError } from "./errors.js";
@@ -98,6 +100,13 @@ export class StellarClient {
       logger.info({ requestId, hash: result.hash }, "Transaction submitted successfully");
       return result;
     } catch (err) {
+      if (err instanceof CircuitBreakerOpenError || err instanceof TimeoutError) {
+        logger.warn(
+          { requestId, err: err.message, name: err.name },
+          "Transaction submission aborted by resilience policy",
+        );
+        throw err;
+      }
       const clientError = toStellarClientError(err, "Transaction submission failed");
       logger.error(
         {

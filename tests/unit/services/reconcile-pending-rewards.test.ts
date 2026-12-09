@@ -15,6 +15,7 @@ const {
   mockLimit,
   mockTransaction,
   mockGetTransaction,
+  mockEnqueueReward,
 } = vi.hoisted(() => ({
   mockUpdate: vi.fn(),
   mockSet: vi.fn(),
@@ -25,6 +26,7 @@ const {
   mockLimit: vi.fn(),
   mockTransaction: vi.fn(),
   mockGetTransaction: vi.fn(),
+  mockEnqueueReward: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../../src/config/database.js", () => ({
@@ -61,6 +63,10 @@ vi.mock("../../../src/stellar/client.js", () => ({
 
 vi.mock("../../../src/utils/logger.js", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+}));
+
+vi.mock("../../../src/services/retry-queue.js", () => ({
+  enqueueReward: mockEnqueueReward,
 }));
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -192,5 +198,62 @@ describe("reconcilePendingRewards (#207)", () => {
 
     expect(mockGetTransaction).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("immediately enqueues released bad_seq submissions for retry (#871)", async () => {
+    const pendingChain = buildSelectChain([]);
+    const badSeqChain = buildSelectChain([
+      { id: "sub-badseq-1", userId: "user-1", txHash: "pending_indexer_confirmation" },
+      { id: "sub-badseq-2", userId: "user-2", txHash: "pending_indexer_confirmation" },
+    ]);
+
+    let callCount = 0;
+    vi.mocked(db.select).mockImplementation(() => {
+      callCount++;
+      return (callCount === 1 ? pendingChain : badSeqChain) as any;
+    });
+
+    await reconcilePendingRewards();
+
+    expect(mockSet).toHaveBeenCalledWith({
+      rewardPending: false,
+      rewardFailed: false,
+      txHash: null,
+    });
+    expect(mockEnqueueReward).toHaveBeenCalledTimes(2);
+    expect(mockEnqueueReward).toHaveBeenNthCalledWith(1, {
+      submissionId: "sub-badseq-1",
+      userId: "user-1",
+    });
+    expect(mockEnqueueReward).toHaveBeenNthCalledWith(2, {
+      submissionId: "sub-badseq-2",
+      userId: "user-2",
+    });
+  });
+
+  it("continues releasing and enqueueing remaining bad_seq rows if one enqueue fails (#871)", async () => {
+    const pendingChain = buildSelectChain([]);
+    const badSeqChain = buildSelectChain([
+      { id: "sub-badseq-a", userId: "user-a", txHash: "pending_indexer_confirmation" },
+      { id: "sub-badseq-b", userId: "user-b", txHash: "pending_indexer_confirmation" },
+    ]);
+
+    let callCount = 0;
+    vi.mocked(db.select).mockImplementation(() => {
+      callCount++;
+      return (callCount === 1 ? pendingChain : badSeqChain) as any;
+    });
+
+    mockEnqueueReward
+      .mockRejectedValueOnce(new Error("redis hiccup"))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(reconcilePendingRewards()).resolves.toBeUndefined();
+
+    expect(mockEnqueueReward).toHaveBeenCalledTimes(2);
+    expect(mockEnqueueReward).toHaveBeenNthCalledWith(2, {
+      submissionId: "sub-badseq-b",
+      userId: "user-b",
+    });
   });
 });

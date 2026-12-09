@@ -16,6 +16,7 @@ import { db } from "../config/database.js";
 import { quizSubmissions, users } from "../database/schema.js";
 import { stellarClient } from "../stellar/client.js";
 import { logger } from "../utils/logger.js";
+import { enqueueReward } from "../services/retry-queue.js";
 
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1_000; // 5 minutes
 const BATCH_LIMIT = 50;
@@ -89,16 +90,32 @@ export async function reconcilePendingRewards(): Promise<void> {
       })
     );
 
-    // Release bad_seq entries back to retry-eligible state.
+    // Release bad_seq entries back to retry-eligible state and immediately
+    // enqueue them so the retry processor picks them up on its next cycle (#871).
     if (badSeqPending.length > 0) {
-      const ids = badSeqPending.map((s) => s.id);
-      for (const id of ids) {
+      let enqueued = 0;
+      for (const submission of badSeqPending) {
         await db
           .update(quizSubmissions)
           .set({ rewardPending: false, rewardFailed: false, txHash: null })
-          .where(eq(quizSubmissions.id, id));
+          .where(eq(quizSubmissions.id, submission.id));
+        try {
+          await enqueueReward({
+            submissionId: submission.id,
+            userId: submission.userId,
+          });
+          enqueued++;
+        } catch (err) {
+          logger.error(
+            { err, submissionId: submission.id },
+            "Failed to enqueue released bad_seq submission for retry"
+          );
+        }
       }
-      logger.info({ count: badSeqPending.length }, "Released bad_seq pending submissions for retry");
+      logger.info(
+        { count: badSeqPending.length, enqueued },
+        "Released and enqueued bad_seq pending submissions for retry"
+      );
     }
 
     if (reconciled > 0 || failed > 0 || badSeqPending.length > 0) {

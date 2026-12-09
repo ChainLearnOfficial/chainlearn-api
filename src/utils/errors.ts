@@ -109,3 +109,18 @@ export class RateLimitError extends AppError {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+
+export class AccountLockTimeoutError extends AppError {
+  public readonly accountId: string;
+  public readonly timeoutMs: number;
+
+  constructor(accountId: string, timeoutMs: number) {
+    super(
+      `Timed out after ${timeoutMs}ms waiting for Stellar account lock`,
+      503,
+      "ACCOUNT_LOCK_TIMEOUT",
+    );
+    this.accountId = accountId;
+    this.timeoutMs = timeoutMs;
+  }
+}

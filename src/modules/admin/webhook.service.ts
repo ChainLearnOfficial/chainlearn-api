@@ -10,6 +10,7 @@ import type {
   CreateWebhookBody,
   UpdateWebhookBody,
   WebhookResponse,
+  CreateWebhookResponse,
   WebhookAttemptResponse,
   WebhookStats,
 } from "./webhook.types.js";
@@ -20,7 +21,7 @@ export class WebhookService {
    * Create a new webhook.
    * Generates a random secret for HMAC signing.
    */
-  async createWebhook(body: CreateWebhookBody): Promise<WebhookResponse> {
+  async createWebhook(body: CreateWebhookBody): Promise<CreateWebhookResponse> {
     // Generate a random 32-byte secret (256-bit)
     const secret = crypto.randomBytes(32).toString("hex");
 
@@ -45,7 +46,10 @@ export class WebhookService {
       "Webhook created"
     );
 
-    return this.toResponse(webhook);
+    return {
+      ...this.toResponse(webhook),
+      secret,
+    };
   }
 
   /**

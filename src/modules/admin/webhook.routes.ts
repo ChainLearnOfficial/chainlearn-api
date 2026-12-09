@@ -29,7 +29,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       config: { bodyLimit: ROUTE_BODY_LIMITS.webhookCreate },
       preHandler: [validate({ body: createWebhookSchema })],
       schema: {
-        description: "Create a new webhook",
+        description: "Create a new webhook. Returns the generated HMAC signing secret once; it cannot be retrieved later.",
         tags: ["webhooks"],
         security: [{ bearerAuth: [] }],
         body: {

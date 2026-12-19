@@ -163,8 +163,11 @@ export class CredentialService {
           [
             StellarSdk.Address.fromString(mintData.stellarAddress).toScVal(),
             StellarSdk.nativeToScVal(mintData.nftAssetCode),
+            StellarSdk.nativeToScVal(courseId),
             StellarSdk.nativeToScVal(mintData.score, { type: "u32" }),
             StellarSdk.nativeToScVal(Buffer.from(auth.signature, "base64")),
+            StellarSdk.nativeToScVal(auth.nonce),
+            StellarSdk.nativeToScVal(auth.timestamp),
           ],
         );
         stellarTxDurationSeconds.observe(

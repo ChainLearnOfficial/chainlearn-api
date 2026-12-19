@@ -113,8 +113,11 @@ async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<s
       "claim_reward",
       [
         StellarSdk.Address.fromString(claimData.stellarAddress).toScVal(),
+        StellarSdk.nativeToScVal(claimData.quizId),
         StellarSdk.nativeToScVal(claimData.score, { type: "u32" }),
         StellarSdk.nativeToScVal(Buffer.from(proof.signature, "base64")),
+        StellarSdk.nativeToScVal(proof.nonce),
+        StellarSdk.nativeToScVal(proof.timestamp),
       ],
     );
     stellarTxDurationSeconds.observe(

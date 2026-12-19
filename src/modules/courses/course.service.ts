@@ -711,8 +711,11 @@ export class CourseService {
       }
 
       const invalidations = await Promise.allSettled([
+        cacheInvalidatePattern("chainlearn:courses:list:*"),
         cacheDel(cacheKey("courses", "detail", courseId)),
         cacheDel(cacheKey("courses", "stats")),
+        cacheInvalidatePattern(cacheKeyPattern("courses", "popular")),
+        cacheInvalidatePattern(cacheKeyPattern("courses", "enrolled-users", courseId)),
         cacheDel(cacheKey("user", "progress", userId)),
         cacheDel(cacheKey("user", "enrollments", userId)),
         cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),

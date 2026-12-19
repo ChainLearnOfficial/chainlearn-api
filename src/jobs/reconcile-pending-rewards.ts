@@ -73,14 +73,18 @@ export async function reconcilePendingRewards(): Promise<void> {
             });
             reconciled++;
             logger.info({ submissionId: submission.id, txHash: submission.txHash }, "Pending reward confirmed on-chain");
+          } else if (txResult.status === "NOT_FOUND") {
+            // Transaction is still being indexed by Soroban — leave it pending
+            // so the next reconcile tick picks it up again.
+            logger.info({ submissionId: submission.id }, "Reward tx not yet indexed — will retry next tick");
           } else {
-            // Transaction failed or was not found — release pending so it can be retried.
+            // Transaction definitively failed on-chain.
             await db
               .update(quizSubmissions)
               .set({ rewardPending: false, rewardFailed: true })
               .where(eq(quizSubmissions.id, submission.id));
             failed++;
-            logger.warn({ submissionId: submission.id, status: txResult.status }, "Pending reward tx not successful — marking failed");
+            logger.warn({ submissionId: submission.id, status: txResult.status }, "Pending reward tx failed on-chain — marking failed");
           }
         } catch (err) {
           // Horizon unreachable — leave pending, retry next tick.

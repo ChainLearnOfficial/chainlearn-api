@@ -1901,10 +1901,14 @@ export class CourseService {
       // One query for every quiz on the course, grouped by module. Doing it
       // per module would issue len(modules) round trips for a check that's
       // on an admin's publish path.
+      // Fix #770: questions is not functionally dependent on moduleId, so it
+      // cannot appear unaggregated alongside GROUP BY moduleId. Use SUM of the
+      // per-row array length to total question counts across all quizzes in a
+      // module correctly.
       const quizRows = await db
         .select({
           moduleId: quizzes.moduleId,
-          questionCount: sql<number>`jsonb_array_length(${quizzes.questions})`,
+          questionCount: sql<number>`SUM(jsonb_array_length(${quizzes.questions}))`,
         })
         .from(quizzes)
         .where(eq(quizzes.courseId, courseId))

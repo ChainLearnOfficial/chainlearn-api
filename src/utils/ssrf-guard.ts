@@ -60,6 +60,30 @@ function isBlockedIPv6(ip: string): string | null {
   if (normalized === "::1") return "loopback";
   if (normalized === "::") return "unspecified";
   if (normalized.startsWith("fe80:") || normalized.startsWith("fe80::")) return "link-local";
+
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d) — decode and check the embedded IPv4
+  // address so http://[::ffff:127.0.0.1]/ and http://[::ffff:169.254.169.254]/
+  // cannot bypass the SSRF guard (#767).
+  if (normalized.startsWith("::ffff:")) {
+    const embedded = normalized.slice("::ffff:".length);
+    // May be dotted-decimal (::ffff:127.0.0.1) or hex-colon (::ffff:7f00:1)
+    let v4: string;
+    if (embedded.includes(".")) {
+      v4 = embedded;
+    } else {
+      // Convert two 16-bit hex groups to dotted-decimal
+      const parts = embedded.split(":");
+      if (parts.length === 2) {
+        const hi = parseInt(parts[0], 16);
+        const lo = parseInt(parts[1], 16);
+        v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      } else {
+        return "ipv4-mapped-ipv6";
+      }
+    }
+    return isBlockedIPv4(v4) ? `ipv4-mapped-ipv6(${v4})` : null;
+  }
+
   return null;
 }
 

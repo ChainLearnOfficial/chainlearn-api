@@ -53,7 +53,12 @@ export async function selectSubmissionForUpdate(
   submissionId: string,
   userId?: string,
 ) {
-  const filters = [eq(quizSubmissions.id, submissionId)];
+  const filters = [
+    eq(quizSubmissions.id, submissionId),
+    // Reject superseded submissions — retrying a passed quiz must not farm
+    // an additional reward for the same module (#768).
+    eq(quizSubmissions.superseded, false),
+  ];
   if (userId) {
     filters.push(eq(quizSubmissions.userId, userId));
   }

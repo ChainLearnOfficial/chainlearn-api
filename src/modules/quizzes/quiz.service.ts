@@ -39,6 +39,8 @@ import {
   PASSING_PERCENTAGE,
   MAX_RETRIES_PER_MODULE_PER_DAY,
   MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR,
+  MIN_QUIZ_OPTIONS,
+  MAX_QUIZ_OPTIONS,
   type GenerateQuizBody,
   type GenerateQuizBatchBody,
   type SubmitQuizBody,
@@ -351,6 +353,8 @@ export class QuizService {
             userId,
             answers: data.answers,
             score: correctCount,
+            questionCount: totalQuestions,
+            percentage,
             feedback: feedbackParts.join("\n"),
           })
           .returning();
@@ -671,22 +675,27 @@ export class QuizService {
         throw new Error("AI service returned non-array questions");
       }
 
-      const validQuestions = aiQuestions.filter((q) => {
-        const hasPrompt =
-          typeof q?.prompt === "string" && q.prompt.trim().length > 0;
-        const hasOptions = Array.isArray(q?.options) && q.options.length > 0;
-        const hasValidIndex =
-          typeof q?.correct_index === "number" &&
-          Number.isInteger(q.correct_index) &&
-          q.correct_index >= 0 &&
-          q.correct_index < (q.options?.length ?? 0);
+      const requestedQuestionCount = params.numQuestions ?? 5;
+      const validQuestions = aiQuestions
+        .filter((q) => {
+          const hasPrompt =
+            typeof q?.prompt === "string" && q.prompt.trim().length > 0;
+          const optionCount = Array.isArray(q?.options) ? q.options.length : 0;
+          const hasOptions =
+            optionCount >= MIN_QUIZ_OPTIONS && optionCount <= MAX_QUIZ_OPTIONS;
+          const hasValidIndex =
+            typeof q?.correct_index === "number" &&
+            Number.isInteger(q.correct_index) &&
+            q.correct_index >= 0 &&
+            q.correct_index < optionCount;
 
-        const isValid = hasPrompt && hasOptions && hasValidIndex;
-        if (!isValid) {
-          logger.warn({ question: q }, "Invalid AI-generated question skipped");
-        }
-        return isValid;
-      });
+          const isValid = hasPrompt && hasOptions && hasValidIndex;
+          if (!isValid) {
+            logger.warn({ question: q }, "Invalid AI-generated question skipped");
+          }
+          return isValid;
+        })
+        .slice(0, requestedQuestionCount);
 
       if (validQuestions.length === 0) {
         throw new Error("AI service returned no valid questions");
@@ -731,6 +740,8 @@ export class QuizService {
     const rows = await db
       .select({
         score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
         courseId: quizzes.courseId,
         questions: quizzes.questions,
       })
@@ -743,13 +754,10 @@ export class QuizService {
     const submissionsPerCourse: Record<string, number> = {};
 
     for (const row of rows) {
-      const totalQuestions = Array.isArray(row.questions)
-        ? row.questions.length
-        : 0;
-      const percentage =
-        totalQuestions > 0 && row.score != null
-          ? Math.round((row.score / totalQuestions) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        row,
+        Array.isArray(row.questions) ? row.questions.length : 0,
+      );
 
       percentageSum += percentage;
       if (percentage >= PASSING_PERCENTAGE) passCount++;
@@ -794,6 +802,8 @@ export class QuizService {
     const rows = await db
       .select({
         score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
         questions: quizzes.questions,
       })
       .from(quizSubmissions)
@@ -811,11 +821,10 @@ export class QuizService {
     const scoreDistribution: Record<string, number> = {};
 
     for (const row of rows) {
-      const totalQuestions = Array.isArray(row.questions) ? row.questions.length : 0;
-      const percentage =
-        totalQuestions > 0 && row.score != null
-          ? Math.round((row.score / totalQuestions) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        row,
+        Array.isArray(row.questions) ? row.questions.length : 0,
+      );
 
       percentageSum += percentage;
       if (percentage >= PASSING_PERCENTAGE) passCount++;
@@ -861,7 +870,12 @@ export class QuizService {
     if (cached) return cached;
 
     const submissions = await db
-      .select({ answers: quizSubmissions.answers, score: quizSubmissions.score })
+      .select({
+        answers: quizSubmissions.answers,
+        score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
+      })
       .from(quizSubmissions)
       .where(
         and(
@@ -883,10 +897,10 @@ export class QuizService {
     }
 
     for (const submission of submissions) {
-      const percentage =
-        totalQuestionsCount > 0 && submission.score != null
-          ? Math.round((submission.score / totalQuestionsCount) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        submission,
+        totalQuestionsCount,
+      );
       const bucket = scoreDistributionBucket(percentage);
       scoreDistribution[bucket] = (scoreDistribution[bucket] ?? 0) + 1;
 
@@ -1660,6 +1674,8 @@ export class QuizService {
         const rows = await db
           .select({
             score: quizSubmissions.score,
+            percentage: quizSubmissions.percentage,
+            questionCount: quizSubmissions.questionCount,
             questions: quizzes.questions,
             quizId: quizzes.id,
           })
@@ -1673,14 +1689,12 @@ export class QuizService {
             ),
           );
 
-        const percentages = rows.map((row) => {
-          const totalQuestions = Array.isArray(row.questions)
-            ? row.questions.length
-            : 0;
-          return totalQuestions > 0 && row.score != null
-            ? Math.round((row.score / totalQuestions) * 100)
-            : 0;
-        });
+        const percentages = rows.map((row) =>
+          this.submissionPercentage(
+            row,
+            Array.isArray(row.questions) ? row.questions.length : 0,
+          ),
+        );
 
         const quizIds = new Set(rows.map((row) => row.quizId));
         const passCount = percentages.filter(
@@ -1750,6 +1764,8 @@ export class QuizService {
         const submissions = await db
           .select({
             score: quizSubmissions.score,
+            percentage: quizSubmissions.percentage,
+            questionCount: quizSubmissions.questionCount,
             answers: quizSubmissions.answers,
             superseded: quizSubmissions.superseded,
           })
@@ -1765,9 +1781,7 @@ export class QuizService {
         const superseded = submissions.filter((s) => s.superseded);
 
         const percentages = current.map((row) =>
-          totalQuestions > 0 && row.score != null
-            ? Math.round((row.score / totalQuestions) * 100)
-            : 0,
+          this.submissionPercentage(row, totalQuestions),
         );
         const passCount = percentages.filter(
           (p) => p >= PASSING_PERCENTAGE,
@@ -1857,6 +1871,32 @@ export class QuizService {
       commonWrongAnswer,
       averageTimeSeconds: null,
     };
+  }
+
+  /**
+   * Percentage for a submission (#801): prefer the snapshot stored at grading
+   * time so editing a quiz's questions cannot rewrite historical scores.
+   * Falls back to the stored question count, then to the live count for
+   * legacy rows created before the snapshot existed.
+   */
+  private submissionPercentage(
+    row: {
+      score: number | null;
+      percentage?: number | null;
+      questionCount?: number | null;
+    },
+    fallbackQuestionCount = 0,
+  ): number {
+    if (row.percentage != null) {
+      return Math.max(0, Math.min(100, row.percentage));
+    }
+    const totalQuestions = row.questionCount ?? fallbackQuestionCount;
+    return totalQuestions > 0 && row.score != null
+      ? Math.max(
+          0,
+          Math.min(100, Math.round((row.score / totalQuestions) * 100)),
+        )
+      : 0;
   }
 
   /** Buckets a list of percentage scores (0-100) into

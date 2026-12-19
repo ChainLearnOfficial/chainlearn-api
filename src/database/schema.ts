@@ -227,6 +227,11 @@ export const quizSubmissions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     answers: jsonb("answers").notNull(),
     score: integer("score"),
+    // Snapshot of the quiz's question count and derived percentage at grading
+    // time (#801). Statistics read these instead of the live questions array
+    // so editing a quiz's questions doesn't rewrite historical results.
+    questionCount: integer("question_count"),
+    percentage: integer("percentage"),
     feedback: text("feedback"),
     rewardClaimed: boolean("reward_claimed").notNull().default(false),
     rewardPending: boolean("reward_pending").notNull().default(false),

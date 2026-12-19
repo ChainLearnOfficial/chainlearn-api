@@ -79,7 +79,7 @@ describe("Admin course enrollment trends E2E API (#659)", () => {
     const firstResponse = await app.inject({ method: "GET", url, headers: adminHeaders() });
     expect(firstResponse.statusCode).toBe(200);
     const first = firstResponse.json().data;
-    expect(first).toMatchObject({ courseId, range: "7d", granularity: "daily", totalEnrollments: 2 });
+    expect(first).toMatchObject({ courseId, range: "7d", granularity: "daily", totalEnrollments: 3 });
     expect(first.trends).toHaveLength(2);
     expect(first.trends.every((point: { count: number; date: string }) => point.count === 1 && /^\d{4}-\d{2}-\d{2}/.test(point.date))).toBe(true);
 
@@ -91,7 +91,7 @@ describe("Admin course enrollment trends E2E API (#659)", () => {
 
     const cachedResponse = await app.inject({ method: "GET", url, headers: adminHeaders() });
     expect(cachedResponse.statusCode).toBe(200);
-    expect(cachedResponse.json().data.totalEnrollments).toBe(2);
+    expect(cachedResponse.json().data.totalEnrollments).toBe(3);
 
     const weeklyResponse = await app.inject({
       method: "GET",

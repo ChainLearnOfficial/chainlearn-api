@@ -39,11 +39,11 @@ export function registerErrorHandler(app: FastifyInstance): void {
         });
       }
 
-      // Handle Zod errors that weren't caught by validation middleware
+      // Handle Zod errors that weren't caught by validation middleware (#772)
       if (error instanceof ZodError) {
         return reply.status(400).send({
           statusCode: 400,
-          error: "Validation Error",
+          error: "VALIDATION_ERROR",
           message: "Request validation failed",
           details: error.issues.map((i) => ({
             path: i.path.join("."),
@@ -71,11 +71,12 @@ export function registerErrorHandler(app: FastifyInstance): void {
         return reply.status(error.statusCode).send(body);
       }
 
-      // Handle Fastify-specific errors
+      // Handle Fastify-specific errors (#772: map FST_ERR_VALIDATION to VALIDATION_ERROR)
       if ("statusCode" in error && typeof error.statusCode === "number") {
+        const isFastifyValidation = (error as FastifyError).code === "FST_ERR_VALIDATION";
         return reply.status(error.statusCode).send({
           statusCode: error.statusCode,
-          error: error.code ?? "FASTIFY_ERROR",
+          error: isFastifyValidation ? "VALIDATION_ERROR" : (error.code ?? "FASTIFY_ERROR"),
           message: error.message,
         });
       }

@@ -1,14 +1,5 @@
-import { IsNumber, IsPositive, IsString, IsOptional } from 'class-validator';
-
-export class DeductCreditsDto {
-  @IsNumber()
-  @IsPositive()
+export interface DeductCreditsDto {
   amount: number;
-
-  @IsString()
   reason: string;
-
-  @IsString()
-  @IsOptional()
   reference?: string;
 }

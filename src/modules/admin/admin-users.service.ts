@@ -77,8 +77,10 @@ export class AdminUsersService {
   /**
    * Ban a user and invalidate all their sessions (#347). Once banned,
    * the user receives 403 on all authenticated requests.
+   *
+   * @param actorId The admin issuing the ban, recorded for the audit trail (#806).
    */
-  async banUser(userId: string, reason: string): Promise<void> {
+  async banUser(userId: string, reason: string, actorId: string): Promise<void> {
     const [updated] = await db
       .update(users)
       .set({ bannedAt: new Date(), banReason: reason, updatedAt: new Date() })
@@ -88,6 +90,9 @@ export class AdminUsersService {
     if (!updated) {
       throw new NotFoundError("User");
     }
+
+    await auditLog("user.banned", { userId, reason, actorId });
+    logger.info({ userId, actorId, reason }, "User banned by admin");
   }
 
   /**

@@ -35,7 +35,9 @@ export const MAX_QUIZ_OPTIONS = 10;
 
 export const generateQuizSchema = z.object({
   courseId: z.string().uuid("Invalid course ID"),
-  moduleId: z.string().min(1, "Module ID is required"),
+  // quizzes.module_id is varchar(100); cap here so oversized input is a 400,
+  // not a raw 500 from Postgres, and can't bloat Redis rate-limit keys (#804).
+  moduleId: z.string().min(1, "Module ID is required").max(100),
   difficulty: z.enum(["beginner", "intermediate", "advanced"]).optional(),
   numQuestions: z.coerce.number().int().min(1).max(20).optional(),
 });
@@ -48,7 +50,7 @@ export const MAX_BATCH_GENERATE_MODULES = 10;
 export const generateQuizBatchSchema = z.object({
   courseId: z.string().uuid("Invalid course ID"),
   moduleIds: z
-    .array(z.string().min(1))
+    .array(z.string().min(1).max(100))
     .min(1, "At least one module ID is required")
     .max(MAX_BATCH_GENERATE_MODULES, `Too many modules (max ${MAX_BATCH_GENERATE_MODULES})`),
   difficulty: z.enum(["beginner", "intermediate", "advanced"]).optional(),

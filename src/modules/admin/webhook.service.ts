@@ -10,6 +10,7 @@ import type {
   CreateWebhookBody,
   UpdateWebhookBody,
   WebhookResponse,
+  CreatedWebhookResponse,
   WebhookAttemptResponse,
   WebhookStats,
 } from "./webhook.types.js";
@@ -19,8 +20,14 @@ export class WebhookService {
   /**
    * Create a new webhook.
    * Generates a random secret for HMAC signing.
+   *
+   * The secret is returned in this response and nowhere else (#803): get and
+   * list go through toResponse, which never includes it. Without this the
+   * creator had no way to verify signatures short of rotating immediately.
+   *
+   * @param actorId The admin creating the webhook, recorded in the audit log (#806).
    */
-  async createWebhook(body: CreateWebhookBody): Promise<WebhookResponse> {
+  async createWebhook(body: CreateWebhookBody, actorId: string): Promise<CreatedWebhookResponse> {
     // Generate a random 32-byte secret (256-bit)
     const secret = crypto.randomBytes(32).toString("hex");
 
@@ -35,6 +42,7 @@ export class WebhookService {
       .returning();
 
     await auditLog("webhook.created", {
+      actorId,
       webhookId: webhook.id,
       url: webhook.url,
       events: webhook.events as unknown as string[],
@@ -45,13 +53,19 @@ export class WebhookService {
       "Webhook created"
     );
 
-    return this.toResponse(webhook);
+    return { ...this.toResponse(webhook), secret };
   }
 
   /**
    * Update an existing webhook.
+   *
+   * @param actorId The admin making the change, recorded in the audit log (#806).
    */
-  async updateWebhook(webhookId: string, body: UpdateWebhookBody): Promise<WebhookResponse> {
+  async updateWebhook(
+    webhookId: string,
+    body: UpdateWebhookBody,
+    actorId: string,
+  ): Promise<WebhookResponse> {
     const [existing] = await db
       .select()
       .from(webhooks)
@@ -75,9 +89,30 @@ export class WebhookService {
       .where(eq(webhooks.id, webhookId))
       .returning();
 
+    // Record what each changed field was and became, not just which keys
+    // were sent (#806), so a URL swap or subscription edit can be
+    // reconstructed from the audit trail.
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+    if (body.url !== undefined) {
+      before.url = existing.url;
+      after.url = updated.url;
+    }
+    if (body.events !== undefined) {
+      before.events = existing.events ?? [];
+      after.events = updated.events ?? [];
+    }
+    if (body.active !== undefined) {
+      before.active = existing.active;
+      after.active = updated.active;
+    }
+
     await auditLog("webhook.updated", {
+      actorId,
       webhookId: updated.id,
       changes: Object.keys(body),
+      before,
+      after,
     });
 
     logger.info(
@@ -91,7 +126,7 @@ export class WebhookService {
   /**
    * Delete a webhook.
    */
-  async deleteWebhook(webhookId: string): Promise<void> {
+  async deleteWebhook(webhookId: string, actorId: string): Promise<void> {
     const [existing] = await db
       .select()
       .from(webhooks)
@@ -104,6 +139,7 @@ export class WebhookService {
     await db.delete(webhooks).where(eq(webhooks.id, webhookId));
 
     await auditLog("webhook.deleted", {
+      actorId,
       webhookId,
       url: existing.url,
     });
@@ -218,7 +254,7 @@ export class WebhookService {
   /**
    * Rotate the webhook secret (for security).
    */
-  async rotateSecret(webhookId: string): Promise<{ secret: string }> {
+  async rotateSecret(webhookId: string, actorId: string): Promise<{ secret: string }> {
     const [webhook] = await db
       .select()
       .from(webhooks)
@@ -236,6 +272,7 @@ export class WebhookService {
       .where(eq(webhooks.id, webhookId));
 
     await auditLog("webhook.secret_rotated", {
+      actorId,
       webhookId,
     });
 
@@ -283,6 +320,7 @@ export class WebhookService {
     };
   }
 
+  /** Public shape for every read path. Never includes the secret (#803). */
   private toResponse(webhook: Webhook): WebhookResponse {
     return {
       id: webhook.id,

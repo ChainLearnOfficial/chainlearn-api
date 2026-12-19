@@ -109,6 +109,11 @@ export class QuizService {
       throw new ForbiddenError("Must be enrolled in the course to take a quiz");
     }
 
+    // #804: reject modules that aren't part of the course before anything
+    // else runs, so a made-up moduleId can't mint a quiz (and with it a
+    // claimable reward) or consume a rate-limit slot.
+    await this.assertModuleBelongsToCourse(data.courseId, data.moduleId);
+
     await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
 
     // Check for existing quiz for this user/module
@@ -498,6 +503,11 @@ export class QuizService {
       if (!submission) {
         throw new ForbiddenError("Quiz must be submitted before it can be retried");
       }
+
+      // #804: same check as generateQuiz — a quiz created before module
+      // validation existed (or whose module was since removed) must not be
+      // regenerated into a fresh, rewardable attempt.
+      await this.assertModuleBelongsToCourse(quiz.courseId, quiz.moduleId);
 
       await this.assertRetryAllowed(userId, quiz.courseId, quiz.moduleId);
 

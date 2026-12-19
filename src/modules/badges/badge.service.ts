@@ -42,7 +42,7 @@ export class BadgeService {
   /**
    * Create a new badge definition (admin only, #380).
    */
-  async createBadge(data: CreateBadgeBody): Promise<BadgeDefinition> {
+  async createBadge(data: CreateBadgeBody, actorId: string): Promise<BadgeDefinition> {
     const [badge] = await db
       .insert(badges)
       .values({
@@ -55,6 +55,7 @@ export class BadgeService {
       .returning();
 
     await auditLog("badge.created", {
+      actorId,
       badgeId: badge.id,
       badgeType: badge.type,
       badgeName: badge.name,
@@ -101,6 +102,7 @@ export class BadgeService {
   async updateBadge(
     id: string,
     data: UpdateBadgeBody,
+    actorId: string,
   ): Promise<BadgeDefinition> {
     const updateValues: Partial<typeof badges.$inferInsert> = {
       updatedAt: new Date(),
@@ -122,6 +124,7 @@ export class BadgeService {
     }
 
     await auditLog("badge.updated", {
+      actorId,
       badgeId: id,
       badgeType: updated.type,
       badgeName: updated.name,
@@ -134,7 +137,7 @@ export class BadgeService {
   /**
    * Delete a badge definition (admin only, #380).
    */
-  async deleteBadge(id: string): Promise<void> {
+  async deleteBadge(id: string, actorId: string): Promise<void> {
     const [deleted] = await db
       .delete(badges)
       .where(eq(badges.id, id))
@@ -145,6 +148,7 @@ export class BadgeService {
     }
 
     await auditLog("badge.deleted", {
+      actorId,
       badgeId: id,
       badgeName: deleted.name,
     });

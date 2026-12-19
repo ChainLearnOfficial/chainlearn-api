@@ -16,7 +16,10 @@ export class BadgeController {
     request: FastifyRequest<{ Body: CreateBadgeBody }>,
     reply: FastifyReply,
   ): Promise<void> {
-    const badge = await badgeService.createBadge(request.body);
+    const badge = await badgeService.createBadge(
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
     reply.status(201).send({ success: true, data: badge });
   }
 
@@ -54,7 +57,11 @@ export class BadgeController {
     reply: FastifyReply,
   ): Promise<void> {
     const { id } = request.params;
-    const badge = await badgeService.updateBadge(id, request.body);
+    const badge = await badgeService.updateBadge(
+      id,
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
     reply.send({ success: true, data: badge });
   }
 
@@ -67,7 +74,7 @@ export class BadgeController {
     reply: FastifyReply,
   ): Promise<void> {
     const { id } = request.params;
-    await badgeService.deleteBadge(id);
+    await badgeService.deleteBadge(id, (request as AuthenticatedRequest).authUser.id);
     reply.send({ success: true, message: "Badge deleted" });
   }
 

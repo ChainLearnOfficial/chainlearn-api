@@ -34,6 +34,7 @@ export type AuditEvent =
   | "course.waitlist.notified"
   | "user.account_deleted"
   | "user.data_exported"
+  | "user.banned"
   | "course.module.created"
   | "course.module.updated"
   | "course.module.deleted"
@@ -108,7 +109,15 @@ export interface AuditFields {
   priority?: string;
   /** Operator-supplied promotion or external reference for a credit change. */
   reference?: string;
+  /**
+   * The user who performed the action — for admin mutations, the admin
+   * (#806). Also written to the indexed audit_logs.actor_id column.
+   */
   actorId?: string;
+  /** Prior values of the fields an update changed (#806). */
+  before?: Record<string, unknown>;
+  /** New values of the fields an update changed (#806). */
+  after?: Record<string, unknown>;
   creditsBefore?: number;
   creditsAfter?: number;
 }
@@ -121,7 +130,11 @@ export async function auditLog(
   logger.info({ audit: true, event, ...auditFields }, `audit: ${event}`);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await db.insert(auditLogs).values({ event, fields: auditFields });
+      await db.insert(auditLogs).values({
+        event,
+        fields: auditFields,
+        actorId: fields.actorId ?? null,
+      });
       return;
     } catch (err) {
       if (attempt < 2) {

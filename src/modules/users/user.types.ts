@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { decodeActivityCursor } from "./activity-cursor.js";
 import { sanitizeText } from "../../utils/sanitize.js";
 
 // ─── Request Schemas ────────────────────────────────────────────────────────
@@ -32,7 +33,13 @@ export const userCourseProgressParamsSchema = z.object({
 });
 
 export const activityQuerySchema = z.object({
-  cursor: z.string().datetime().optional(),
+  // Opaque: pass back pagination nextCursor from the previous page (#805).
+  // A bare ISO timestamp (the old cursor format) is still accepted.
+  cursor: z
+    .string()
+    .max(512)
+    .refine((value) => decodeActivityCursor(value) !== null, "Invalid cursor")
+    .optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 

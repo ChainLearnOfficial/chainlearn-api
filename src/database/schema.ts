@@ -589,6 +589,12 @@ export const auditLogs = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     event: varchar("event", { length: 255 }).notNull(),
     fields: jsonb("fields"),
+    // The admin (or other user) who performed the action (#806). A real
+    // column rather than only `fields.actorId` so "everything admin X did"
+    // is an indexed lookup instead of a JSONB scan. Nullable: system and
+    // learner-initiated events have no separate actor. Deliberately no FK to
+    // users — an audit row must outlive whatever happens to the account.
+    actorId: uuid("actor_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -599,6 +605,7 @@ export const auditLogs = pgTable(
     // range/ordering.
     index("idx_audit_logs_event").on(table.event),
     index("idx_audit_logs_created_at").on(table.createdAt),
+    index("idx_audit_logs_actor_id_created_at").on(table.actorId, table.createdAt),
   ]
 );
 

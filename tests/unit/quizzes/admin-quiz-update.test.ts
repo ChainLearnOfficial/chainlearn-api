@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { adminUpdateQuizSchema } from "../../../src/modules/quizzes/quiz.types.js";
+import {
+  adminUpdateQuizSchema,
+  archiveModuleQuizSchema,
+} from "../../../src/modules/quizzes/quiz.types.js";
 
 const question = {
   id: "q1",
@@ -47,6 +50,29 @@ describe("adminUpdateQuizSchema (#413)", () => {
     const result = adminUpdateQuizSchema.safeParse({
       questions: [{ ...question, correctIndex: 5 }],
     });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("archiveModuleQuizSchema (#777)", () => {
+  it("defaults archived to true when omitted", () => {
+    const result = archiveModuleQuizSchema.safeParse({});
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.archived).toBe(true);
+    }
+  });
+
+  it("accepts archived: false to un-archive", () => {
+    const result = archiveModuleQuizSchema.safeParse({ archived: false });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.archived).toBe(false);
+    }
+  });
+
+  it("rejects non-boolean archived values", () => {
+    const result = archiveModuleQuizSchema.safeParse({ archived: "no" });
     expect(result.success).toBe(false);
   });
 });

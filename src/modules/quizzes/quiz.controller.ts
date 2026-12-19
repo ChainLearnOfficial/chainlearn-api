@@ -244,17 +244,15 @@ export class QuizController {
   }
 
   /**
-   * Archive a quiz without deleting it (admin only, #416). Thin wrapper
-   * around the same archive path updateModuleQuizDetails already supports.
+   * Archive or un-archive a quiz without deleting it (admin only, #416).
    */
   async archiveModuleQuiz(
-    request: FastifyRequest<{ Params: AdminQuizParams }>,
+    request: FastifyRequest<{ Params: AdminQuizParams; Body: ArchiveModuleQuizBody }>,
     reply: FastifyReply
   ): Promise<void> {
     const { id, moduleId, quizId } = request.params;
-    const quiz = await quizService.updateModuleQuizDetails(id, moduleId, quizId, {
-      archived: true,
-    });
+    const archived = request.body?.archived ?? true;
+    const quiz = await quizService.archiveModuleQuiz(id, moduleId, quizId, archived);
 
     reply.send({ success: true, data: quiz });
   }

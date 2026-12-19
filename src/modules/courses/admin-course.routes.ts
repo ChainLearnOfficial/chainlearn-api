@@ -8,8 +8,10 @@ import {
   adminQuizModuleParamsSchema,
   adminQuizParamsSchema,
   adminUpdateQuizSchema,
+  archiveModuleQuizSchema,
   authoredQuestionSchema,
   authoredQuizSchema,
+  type ArchiveModuleQuizBody,
 } from "../quizzes/quiz.types.js";
 import {
   createCourseSchema,
@@ -668,13 +670,13 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
     (request, reply) => quizController.updateModuleQuizDetails(request, reply),
   );
 
-  app.post<{ Params: { id: string; moduleId: string; quizId: string } }>(
+  app.post<{ Params: { id: string; moduleId: string; quizId: string }; Body: ArchiveModuleQuizBody }>(
     "/:id/modules/:moduleId/quizzes/:quizId/archive",
     {
-      preHandler: [validate({ params: adminQuizParamsSchema })],
+      preHandler: [validate({ params: adminQuizParamsSchema, body: archiveModuleQuizSchema })],
       schema: {
         description:
-          "Archive a quiz without deleting it — archived quizzes are hidden from learner-facing lists but preserved for analytics, and the action is audit-logged (admin only, #416)",
+          "Archive or un-archive a quiz without deleting it — archived quizzes are hidden from learner-facing lists but preserved for analytics, and the action is audit-logged (admin only, #416)",
         tags: ["admin", "courses", "quizzes"],
         security: [{ bearerAuth: [] }],
         params: {
@@ -684,6 +686,12 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
             id: { type: "string", format: "uuid" },
             moduleId: { type: "string", minLength: 1, maxLength: 100 },
             quizId: { type: "string", format: "uuid" },
+          },
+        },
+        body: {
+          type: "object",
+          properties: {
+            archived: { type: "boolean", default: true },
           },
         },
       } as FastifySchema,

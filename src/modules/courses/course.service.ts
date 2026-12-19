@@ -647,6 +647,8 @@ export class CourseService {
         cacheInvalidatePattern(cacheKeyPattern("courses", "popular")),
         cacheDel(cacheKey("user", "progress", userId)),
         cacheDel(cacheKey("user", "enrollments", userId)),
+        cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),
+        cacheDel(cacheKey("user", "course-progress", userId, courseId)),
         cacheInvalidatePattern(cacheKeyPattern("user", "activity", userId)),
       ]);
       const failed = invalidations.filter((r) => r.status === "rejected");
@@ -713,6 +715,8 @@ export class CourseService {
         cacheDel(cacheKey("courses", "stats")),
         cacheDel(cacheKey("user", "progress", userId)),
         cacheDel(cacheKey("user", "enrollments", userId)),
+        cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),
+        cacheDel(cacheKey("user", "course-progress", userId, courseId)),
         cacheInvalidatePattern(cacheKeyPattern("user", "activity", userId)),
       ]);
       const failed = invalidations.filter((r) => r.status === "rejected");
@@ -2741,7 +2745,7 @@ export class CourseService {
     // first argument and an interval cast both accept a plain text
     // parameter in Postgres, so there's no need to interpolate raw SQL text
     // here even though trunc/interval only ever come from the maps above.
-    const [trendRows] = await Promise.all([
+    const [trendRows, totalResult] = await Promise.all([
       db
         .select({
           date: sql<string>`date_trunc(${trunc}, ${enrollments.enrolledAt})::date`,
@@ -2772,7 +2776,7 @@ export class CourseService {
       range: query.range,
       granularity: query.granularity,
       trends,
-      totalEnrollments: trendRows.reduce((sum, r) => sum + r.count, 0),
+      totalEnrollments: totalResult[0]?.value ?? 0,
       generatedAt: new Date(),
     };
 

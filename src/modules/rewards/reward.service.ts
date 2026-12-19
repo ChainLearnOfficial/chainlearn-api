@@ -236,6 +236,19 @@ export async function processRewardClaim(
     try {
       txHash = await _executeStellarRewardClaim(claimData);
     } catch (err: unknown) {
+      if (isCircuitBreakerError(err)) {
+        logger.warn(
+          { submissionId, userId },
+          "Stellar circuit breaker open — queuing reward for later",
+        );
+        await db
+          .update(quizSubmissions)
+          .set({ rewardPending: false })
+          .where(eq(quizSubmissions.id, submissionId));
+        await enqueueReward({ submissionId, userId });
+        rewardClaimsTotal.inc({ status: "queued" });
+        return false;
+      }
       logger.error(
         { err, submissionId, userId },
         "Reward claim failed — marking submission as rewardFailed",

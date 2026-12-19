@@ -111,60 +111,95 @@ export class QuizService {
 
     await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
 
-    // Check for existing quiz for this user/module
-    const existing = await db.query.quizzes.findFirst({
-      where: and(
-        eq(quizzes.courseId, data.courseId),
-        eq(quizzes.moduleId, data.moduleId),
-        eq(quizzes.generatedFor, userId),
-        isNull(quizzes.archivedAt),
-      ),
-    });
+    // Serialize the check-and-insert so concurrent requests for the same
+    // user+module cannot both miss the lookup and insert duplicate quizzes.
+    const lockKey = `quiz-generate:${userId}:${data.courseId}:${data.moduleId}`;
+    try {
+      return await withLock(lockKey, async () => {
+        // Check for existing quiz for this user/module
+        const existing = await db.query.quizzes.findFirst({
+          where: and(
+            eq(quizzes.courseId, data.courseId),
+            eq(quizzes.moduleId, data.moduleId),
+            eq(quizzes.generatedFor, userId),
+            isNull(quizzes.archivedAt),
+          ),
+        });
 
-    if (existing) {
-      // Return existing quiz, strip correct answers
-      const questions = existing.questions as StoredQuestion[];
+        if (existing) {
+          // Return existing quiz, strip correct answers
+          const questions = existing.questions as StoredQuestion[];
 
-      return {
-        id: existing.id,
-        courseId: existing.courseId,
-        moduleId: existing.moduleId,
-        questions: this.toClientQuestions(questions),
-        createdAt: existing.createdAt,
-      };
+          return {
+            id: existing.id,
+            courseId: existing.courseId,
+            moduleId: existing.moduleId,
+            questions: this.toClientQuestions(questions),
+            createdAt: existing.createdAt,
+          };
+        }
+
+        const generatedQuestions = this.shuffleQuestions(
+          await this.generateQuestions(userId, {
+            courseId: data.courseId,
+            moduleId: data.moduleId,
+            difficulty: data.difficulty ?? "beginner",
+            numQuestions: data.numQuestions ?? 5,
+          }),
+        );
+
+        const [quiz] = await db
+          .insert(quizzes)
+          .values({
+            courseId: data.courseId,
+            moduleId: data.moduleId,
+            questions: generatedQuestions,
+            generatedFor: userId,
+          })
+          .returning();
+
+        logger.info(
+          { quizId: quiz.id, courseId: data.courseId, moduleId: data.moduleId },
+          "Quiz generated"
+        );
+
+        return {
+          id: quiz.id,
+          courseId: quiz.courseId,
+          moduleId: quiz.moduleId,
+          questions: this.toClientQuestions(generatedQuestions),
+          createdAt: quiz.createdAt,
+        };
+      });
+    } catch (err) {
+      // A concurrent request for the same user+module holds the lock. Wait
+      // briefly for it to insert the quiz, then return that row instead of
+      // inserting a duplicate or failing the request.
+      if (err instanceof ConflictError) {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const existing = await db.query.quizzes.findFirst({
+            where: and(
+              eq(quizzes.courseId, data.courseId),
+              eq(quizzes.moduleId, data.moduleId),
+              eq(quizzes.generatedFor, userId),
+              isNull(quizzes.archivedAt),
+            ),
+          });
+          if (existing) {
+            const questions = existing.questions as StoredQuestion[];
+            return {
+              id: existing.id,
+              courseId: existing.courseId,
+              moduleId: existing.moduleId,
+              questions: this.toClientQuestions(questions),
+              createdAt: existing.createdAt,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      throw err;
     }
-
-    const generatedQuestions = this.shuffleQuestions(
-      await this.generateQuestions(userId, {
-        courseId: data.courseId,
-        moduleId: data.moduleId,
-        difficulty: data.difficulty ?? "beginner",
-        numQuestions: data.numQuestions ?? 5,
-      }),
-    );
-
-    const [quiz] = await db
-      .insert(quizzes)
-      .values({
-        courseId: data.courseId,
-        moduleId: data.moduleId,
-        questions: generatedQuestions,
-        generatedFor: userId,
-      })
-      .returning();
-
-    logger.info(
-      { quizId: quiz.id, courseId: data.courseId, moduleId: data.moduleId },
-      "Quiz generated"
-    );
-
-    return {
-      id: quiz.id,
-      courseId: quiz.courseId,
-      moduleId: quiz.moduleId,
-      questions: this.toClientQuestions(generatedQuestions),
-      createdAt: quiz.createdAt,
-    };
   }
 
   /**
@@ -231,6 +266,10 @@ export class QuizService {
 
         if (quiz.archivedAt) {
           throw new ForbiddenError("This quiz has been archived");
+        }
+
+        if (quiz.generatedFor && quiz.generatedFor !== userId) {
+          throw new ForbiddenError("You can only submit your own generated quiz");
         }
 
         const enrollment = await tx.query.enrollments.findFirst({

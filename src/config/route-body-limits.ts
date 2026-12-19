@@ -2,7 +2,7 @@
  * Per-route request body size limits (#484), tighter than the global
  * `REQUEST_BODY_LIMIT_BYTES` fallback (1 MB) so a route with a small
  * legitimate payload can't be handed a body sized for a much larger one.
- * Enforced by Fastify's own `config.bodyLimit` route option, which rejects
+ * Enforced by Fastify's top-level `bodyLimit` route option, which rejects
  * an oversized body before it is parsed (`error-handler.ts` already reports
  * the route's actual limit on `FST_ERR_CTP_BODY_TOO_LARGE`).
  *

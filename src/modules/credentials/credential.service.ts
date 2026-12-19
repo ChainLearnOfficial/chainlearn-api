@@ -39,6 +39,7 @@ import type {
   MintResult,
 } from "./credential.types.js";
 import { auditLog } from "../../audit/index.js";
+import { dispatchWebhook } from "../../services/webhook-dispatcher.js";
 import {
   stellarTxDurationSeconds,
   credentialsMintedTotal,
@@ -210,6 +211,23 @@ export class CredentialService {
         { credentialId: credential.id, userId, courseId, txHash },
         "Credential minted",
       );
+
+      try {
+        await dispatchWebhook({
+          id: crypto.randomUUID(),
+          event: "credential.minted",
+          timestamp: new Date(),
+          data: {
+            credentialId: credential.id,
+            userId,
+            courseId,
+            txHash,
+          },
+        });
+      } catch (err) {
+        logger.error({ err, userId, courseId }, "Failed to dispatch credential webhook");
+        // Don't fail the mint if webhook dispatch fails
+      }
 
       await cacheDel(cacheKey("user", "progress", userId));
       await cacheDel(cacheKey("credentials", "list", userId));

@@ -2,6 +2,7 @@ import { and, count, desc, eq, gte, lt, lte, or } from "drizzle-orm";
 import { db } from "../../config/database.js";
 import { auditLogs } from "../../database/schema.js";
 import { decodeCursor, encodeCursor } from "../../utils/cursor-pagination.js";
+import { ValidationError } from "../../utils/errors.js";
 import type { ListAuditLogsQuery, ListAuditLogsResult } from "./audit.types.js";
 
 export class AuditService {
@@ -14,9 +15,7 @@ export class AuditService {
    *
    * Accepts either `offset` (backward-compatible, O(offset)) or `cursor`
    * (#482, O(1) regardless of how deep the client has paged) — `cursor`
-   * wins if both are present. An unparseable cursor is treated as absent
-   * (starts from the first page) rather than erroring, since a stale or
-   * tampered cursor shouldn't break the client's next request.
+   * wins if both are present. An unparseable cursor is rejected with 400.
    */
   async listLogs(query: ListAuditLogsQuery): Promise<ListAuditLogsResult> {
     const conditions = [];
@@ -33,6 +32,9 @@ export class AuditService {
     const filterWhere = conditions.length > 0 ? and(...conditions) : undefined;
 
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+    if (query.cursor && !cursor) {
+      throw new ValidationError({ cursor: ["Invalid cursor"] });
+    }
     const keysetCondition = cursor
       ? or(
           lt(auditLogs.createdAt, cursor.createdAt),

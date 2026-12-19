@@ -10,6 +10,7 @@ export type WebhookEventType =
   | "quiz.failed"
   | "reward.claimed"
   | "reward.queued"
+  | "reward.pending_confirmation"
   | "credential.minted"
   | "course.created"
   | "course.updated"

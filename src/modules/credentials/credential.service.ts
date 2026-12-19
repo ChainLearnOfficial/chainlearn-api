@@ -39,6 +39,7 @@ import type {
   MintResult,
 } from "./credential.types.js";
 import { auditLog } from "../../audit/index.js";
+import { badgeService } from "../badges/badge.service.js";
 import {
   stellarTxDurationSeconds,
   credentialsMintedTotal,
@@ -215,6 +216,10 @@ export class CredentialService {
       await cacheDel(cacheKey("credentials", "list", userId));
       await cacheDel(cacheKey("credentials", "certificates", userId));
       await cacheInvalidatePattern(cacheKey("user", "activity", userId, "*"));
+
+      void badgeService.evaluateUserBadges(userId).catch((err) => {
+        logger.warn({ err, userId }, "Badge evaluation after credential mint failed");
+      });
 
       return {
         credentialId: credential.id,

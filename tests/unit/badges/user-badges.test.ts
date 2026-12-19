@@ -140,7 +140,9 @@ describe("BadgeService — User Badges & Automated Evaluation (#379)", () => {
 
     mockDb.insert.mockReturnValue({
       values: vi.fn().mockReturnValue({
-        onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "user-badge-1" }]),
+        }),
       }),
     } as any);
 

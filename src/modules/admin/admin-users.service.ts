@@ -1,4 +1,16 @@
-import { and, count, desc, gte, ilike, isNull, or, eq, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  gte,
+  ilike,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  eq,
+  sql,
+} from "drizzle-orm";
 import { db } from "../../config/database.js";
 import {
   users,
@@ -8,7 +20,12 @@ import {
   courses,
   auditLogs,
 } from "../../database/schema.js";
-import { NotFoundError, ValidationError } from "../../utils/errors.js";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "../../utils/errors.js";
 import { auditLog } from "../../audit/index.js";
 import { logger } from "../../utils/logger.js";
 import {
@@ -77,16 +94,173 @@ export class AdminUsersService {
   /**
    * Ban a user and invalidate all their sessions (#347). Once banned,
    * the user receives 403 on all authenticated requests.
+   *
+   * Guards (#811):
+   * - An admin cannot ban themselves.
+   * - An admin cannot ban the last remaining *other* active admin, so a
+   *   misclick or a hostile admin can never strip the platform down to a
+   *   single (or zero) administrator.
+   * - Soft-deleted accounts are treated as non-existent, mirroring
+   *   grantCredits/deductCredits.
+   * - A duplicate ban is rejected with 409 rather than overwriting the
+   *   original bannedAt/banReason. The UPDATE itself is conditional on
+   *   `banned_at IS NULL`, so two racing bans cannot overwrite each other
+   *   either: exactly one wins, the other gets the 409.
+   *
+   * The admin check and the ban run in one transaction under a
+   * transaction-scoped advisory lock, so two admins concurrently banning
+   * each other (or the last two others) are serialized and the guard is
+   * evaluated against the committed state of the previous ban.
+   *
+   * Emits a `user.banned` audit entry.
+   *
+   * @param actorId The admin performing the ban.
    */
-  async banUser(userId: string, reason: string): Promise<void> {
+  async banUser(
+    userId: string,
+    reason: string,
+    actorId?: string,
+  ): Promise<{ bannedAt: Date }> {
+    if (actorId && actorId === userId) {
+      throw new ForbiddenError("Admins cannot ban their own account");
+    }
+
+    const bannedAt = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('admin_users.ban'))`,
+      );
+
+      const [target] = await tx
+        .select({
+          id: users.id,
+          isAdmin: users.isAdmin,
+          bannedAt: users.bannedAt,
+        })
+        .from(users)
+        .where(and(eq(users.id, userId), isNull(users.deletedAt)));
+
+      if (!target) {
+        throw new NotFoundError("User");
+      }
+
+      if (target.bannedAt) {
+        throw new ConflictError("User is already banned");
+      }
+
+      if (target.isAdmin) {
+        // Active admins that would remain *besides* the acting admin.
+        const otherConditions = [
+          eq(users.isAdmin, true),
+          isNull(users.bannedAt),
+          isNull(users.deletedAt),
+          ne(users.id, userId),
+        ];
+        if (actorId) otherConditions.push(ne(users.id, actorId));
+
+        const [remaining] = await tx
+          .select({ value: count() })
+          .from(users)
+          .where(and(...otherConditions));
+
+        if ((remaining?.value ?? 0) === 0) {
+          throw new ForbiddenError(
+            "Cannot ban the last remaining other admin",
+          );
+        }
+      }
+
+      const now = new Date();
+      const [updated] = await tx
+        .update(users)
+        .set({ bannedAt: now, banReason: reason, updatedAt: now })
+        .where(
+          and(
+            eq(users.id, userId),
+            isNull(users.deletedAt),
+            isNull(users.bannedAt),
+          ),
+        )
+        .returning({ bannedAt: users.bannedAt });
+
+      if (!updated?.bannedAt) {
+        // Lost a race with another ban after the read above.
+        throw new ConflictError("User is already banned");
+      }
+
+      return updated.bannedAt;
+    });
+
+    await auditLog("user.banned", { userId, actorId, reason });
+    logger.info({ userId, actorId, reason }, "User banned by admin");
+
+    return { bannedAt };
+  }
+
+  /**
+   * Reverse a ban (#811): clears bannedAt/banReason so authGuard lets the
+   * user back in on their next request. Rejects with 409 when the user is
+   * not currently banned, and with 404 for missing or soft-deleted users.
+   *
+   * The original ban reason and timestamp are written to the `user.unbanned`
+   * audit entry before being cleared, so lifting a ban never erases the
+   * record of it.
+   *
+   * @param actorId The admin lifting the ban.
+   */
+  async unbanUser(userId: string, actorId?: string): Promise<void> {
+    const [target] = await db
+      .select({ bannedAt: users.bannedAt, banReason: users.banReason })
+      .from(users)
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)));
+
+    if (!target) {
+      throw new NotFoundError("User");
+    }
+
+    if (!target.bannedAt) {
+      throw new ConflictError("User is not banned");
+    }
+
     const [updated] = await db
       .update(users)
-      .set({ bannedAt: new Date(), banReason: reason, updatedAt: new Date() })
-      .where(eq(users.id, userId))
-      .returning();
+      .set({ bannedAt: null, banReason: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(users.id, userId),
+          isNull(users.deletedAt),
+          isNotNull(users.bannedAt),
+        ),
+      )
+      .returning({ id: users.id });
 
     if (!updated) {
-      throw new NotFoundError("User");
+      // Lost a race with another unban after the read above.
+      throw new ConflictError("User is not banned");
+    }
+
+    await auditLog("user.unbanned", {
+      userId,
+      actorId,
+      reason: target.banReason ?? undefined,
+      bannedAt: target.bannedAt.toISOString(),
+    });
+    logger.info({ userId, actorId }, "User unbanned by admin");
+  }
+
+  /**
+   * Maker-checker guard for admin credit operations (#813): an admin may
+   * never grant or deduct credits on their own account. Runs before any
+   * database write or audit entry.
+   */
+  private assertNotSelfTarget(
+    userId: string,
+    actorId: string | undefined,
+    operation: "grant" | "deduct",
+  ): void {
+    if (actorId && actorId === userId) {
+      throw new ForbiddenError(
+        `Admins cannot ${operation} credits on their own account; another admin must perform this operation`,
+      );
     }
   }
 
@@ -117,6 +291,8 @@ export class AdminUsersService {
     reference?: string,
     actorId?: string,
   ): Promise<CreditGrantResult> {
+    this.assertNotSelfTarget(userId, actorId, "grant");
+
     const [updated] = await db
       .update(users)
       .set({
@@ -223,6 +399,8 @@ export class AdminUsersService {
     reference?: string,
     actorId?: string,
   ): Promise<CreditDeductResult> {
+    this.assertNotSelfTarget(userId, actorId, "deduct");
+
     // Existence check only — not racy, see the note above. Deliberately
     // does NOT read `credits` here: any balance read here would be exactly
     // the stale value the atomic UPDATE below is written to not depend on.

@@ -33,20 +33,41 @@ export class AdminUsersController {
 
   /**
    * POST /api/v1/admin/users/:id/ban
-   * Ban a user and invalidate sessions (admin only).
+   * Ban a user and invalidate sessions (admin only). Rejects self-bans,
+   * banning the last other admin, and duplicate bans (#811).
    */
   async ban(
     request: FastifyRequest<{
-      Params: { id: string };
+      Params: UserIdParams;
       Body: { reason: string };
     }>,
     reply: FastifyReply,
   ): Promise<void> {
     const { id } = request.params;
     const { reason } = request.body;
-    await adminUsersService.banUser(id, reason);
+    const actorId = (request as AuthenticatedRequest).authUser.id;
+    const { bannedAt } = await adminUsersService.banUser(id, reason, actorId);
 
-    reply.send({ success: true, message: "User banned successfully" });
+    reply.send({
+      success: true,
+      message: "User banned successfully",
+      data: { userId: id, bannedAt },
+    });
+  }
+
+  /**
+   * POST /api/v1/admin/users/:id/unban
+   * Lift a ban so the user can authenticate again (admin only, #811).
+   */
+  async unban(
+    request: FastifyRequest<{ Params: UserIdParams }>,
+    reply: FastifyReply,
+  ): Promise<void> {
+    const { id } = request.params;
+    const actorId = (request as AuthenticatedRequest).authUser.id;
+    await adminUsersService.unbanUser(id, actorId);
+
+    reply.send({ success: true, message: "User unbanned successfully" });
   }
 
   /**
@@ -102,7 +123,7 @@ export class AdminUsersController {
    * Get user activity feed (admin only).
    */
   async getActivity(
-    request: FastifyRequest<{ Params: { id: string } }>,
+    request: FastifyRequest<{ Params: UserIdParams }>,
     reply: FastifyReply,
   ): Promise<void> {
     const { id } = request.params;

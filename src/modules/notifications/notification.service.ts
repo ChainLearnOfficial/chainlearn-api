@@ -1,7 +1,7 @@
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../config/database.js";
-import { notifications } from "../../database/schema.js";
+import { notifications, users } from "../../database/schema.js";
 import { NotFoundError } from "../../utils/errors.js";
 import type {
   ListNotificationsQuery,
@@ -119,6 +119,41 @@ export class NotificationService {
       .returning();
 
     return this.toItem(created);
+  }
+
+  /**
+   * Fan a notification out to every active user — not soft-deleted, not
+   * banned — in a single `INSERT ... SELECT` (#812). The recipient list is
+   * never loaded into the application and there is no per-user round trip,
+   * so the cost is one statement regardless of user count.
+   *
+   * @returns The number of notifications created.
+   */
+  async createForActiveUsers(data: {
+    type: string;
+    title: string;
+    message: string;
+  }): Promise<number> {
+    const validated = createNotificationSchema
+      .omit({ userId: true })
+      .parse(data);
+
+    const result = await db.insert(notifications).select((qb) =>
+      qb
+        .select({
+          id: sql<string>`gen_random_uuid()`.as("id"),
+          userId: sql<string>`${users.id}`.as("user_id"),
+          type: sql<string>`${validated.type}::varchar`.as("type"),
+          title: sql<string>`${validated.title}::varchar`.as("title"),
+          message: sql<string>`${validated.message}::text`.as("message"),
+          read: sql<boolean>`false`.as("read"),
+          createdAt: sql<Date>`now()`.as("created_at"),
+        })
+        .from(users)
+        .where(and(isNull(users.deletedAt), isNull(users.bannedAt))),
+    );
+
+    return result.rowCount ?? 0;
   }
 }
 

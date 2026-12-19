@@ -28,6 +28,10 @@ vi.mock("../../../src/config/database.js", () => ({ db: mockDb }));
 vi.mock("../../../src/database/schema.js", () => ({
   announcements: { id: "id", active: "active", expiresAt: "expiresAt", createdAt: "createdAt" },
 }));
+const mockCreateForActiveUsers = vi.fn().mockResolvedValue(0);
+vi.mock("../../../src/modules/notifications/notification.service.js", () => ({
+  notificationService: { createForActiveUsers: mockCreateForActiveUsers },
+}));
 vi.mock("../../../src/audit/index.js", () => ({ auditLog: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../src/utils/logger.js", () => ({
   logger: { info: vi.fn(), error: vi.fn() },
@@ -133,6 +137,91 @@ describe("AnnouncementService", () => {
         "announcement.created",
         expect.objectContaining({ announcementId: "ann-1" }),
       );
+    });
+  });
+
+  // ── notification fan-out (#812) ───────────────────────────────────────────
+
+  describe("notification fan-out (#812)", () => {
+    const base = {
+      title: "Maintenance window",
+      message: "We will be down for 10 minutes",
+      active: true,
+      expiresAt: undefined,
+    };
+
+    it.each(["high", "urgent"] as const)(
+      "fans out a %s announcement in one batched call",
+      async (priority) => {
+        mockDb.insert.mockReturnValue(makeChain([makeRow({ priority })]));
+
+        await service.create({ ...base, priority });
+
+        expect(mockCreateForActiveUsers).toHaveBeenCalledTimes(1);
+        expect(mockCreateForActiveUsers).toHaveBeenCalledWith({
+          type: "announcement",
+          title: "Maintenance window",
+          message: "We will be down for 10 minutes",
+        });
+      },
+    );
+
+    it("does not notify for normal priority announcements", async () => {
+      mockDb.insert.mockReturnValue(makeChain([makeRow({ priority: "normal" })]));
+
+      await service.create({ ...base, priority: "normal" });
+
+      expect(mockCreateForActiveUsers).not.toHaveBeenCalled();
+    });
+
+    it("does not notify for an inactive urgent announcement", async () => {
+      mockDb.insert.mockReturnValue(
+        makeChain([makeRow({ priority: "urgent", active: false })]),
+      );
+
+      await service.create({ ...base, priority: "urgent", active: false });
+
+      expect(mockCreateForActiveUsers).not.toHaveBeenCalled();
+    });
+
+    it("does not notify for an urgent announcement that is already expired", async () => {
+      const expiresAt = new Date(Date.now() - 60_000);
+      mockDb.insert.mockReturnValue(
+        makeChain([makeRow({ priority: "urgent", expiresAt })]),
+      );
+
+      await service.create({ ...base, priority: "urgent", expiresAt });
+
+      expect(mockCreateForActiveUsers).not.toHaveBeenCalled();
+    });
+
+    it("still returns the announcement when fan-out fails", async () => {
+      mockDb.insert.mockReturnValue(makeChain([makeRow({ priority: "urgent" })]));
+      mockCreateForActiveUsers.mockRejectedValueOnce(new Error("db down"));
+
+      const result = await service.create({ ...base, priority: "urgent" });
+
+      expect(result.id).toBe("ann-1");
+    });
+
+    it("truncates messages longer than the notification limit", async () => {
+      const long = "x".repeat(6000);
+      mockDb.insert.mockReturnValue(
+        makeChain([makeRow({ priority: "urgent", message: long })]),
+      );
+
+      await service.create({ ...base, priority: "urgent", message: long });
+
+      const sent = mockCreateForActiveUsers.mock.calls[0][0].message as string;
+      expect(sent).toHaveLength(5000);
+    });
+
+    it("never re-notifies on update, even when escalating to urgent", async () => {
+      mockDb.update.mockReturnValue(makeChain([makeRow({ priority: "urgent" })]));
+
+      await service.update("ann-1", { priority: "urgent" });
+
+      expect(mockCreateForActiveUsers).not.toHaveBeenCalled();
     });
   });
 

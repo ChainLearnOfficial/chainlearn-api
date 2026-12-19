@@ -28,6 +28,7 @@ const mockDb = {
 vi.mock("../../../src/config/database.js", () => ({ db: mockDb }));
 vi.mock("../../../src/database/schema.js", () => ({
   notifications: { userId: "userId", id: "id", read: "read", createdAt: "createdAt" },
+  users: { id: "id", deletedAt: "deletedAt", bannedAt: "bannedAt" },
 }));
 
 // ── import after mocks ────────────────────────────────────────────────────────
@@ -174,6 +175,30 @@ describe("NotificationService", () => {
       await expect(
         service.create({ userId: "user-1", type: "", title: "ok", message: "ok" }),
       ).rejects.toThrow();
+    });
+  });
+
+  describe("createForActiveUsers() (#812)", () => {
+    it("fans out with a single INSERT ... SELECT and returns the row count", async () => {
+      const select = vi.fn().mockResolvedValue({ rowCount: 3 });
+      mockDb.insert.mockReturnValue({ select });
+
+      const count = await service.createForActiveUsers({
+        type: "announcement",
+        title: "Outage",
+        message: "Service will be down",
+      });
+
+      expect(count).toBe(3);
+      expect(mockDb.insert).toHaveBeenCalledTimes(1);
+      expect(select).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects invalid payloads before touching the database", async () => {
+      await expect(
+        service.createForActiveUsers({ type: "announcement", title: "", message: "x" }),
+      ).rejects.toThrow();
+      expect(mockDb.insert).not.toHaveBeenCalled();
     });
   });
 });

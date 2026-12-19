@@ -34,6 +34,8 @@ export type AuditEvent =
   | "course.waitlist.notified"
   | "user.account_deleted"
   | "user.data_exported"
+  | "user.banned"
+  | "user.unbanned"
   | "course.module.created"
   | "course.module.updated"
   | "course.module.deleted"
@@ -109,6 +111,8 @@ export interface AuditFields {
   /** Operator-supplied promotion or external reference for a credit change. */
   reference?: string;
   actorId?: string;
+  /** When the ban being lifted was originally applied (user.unbanned). */
+  bannedAt?: string;
   creditsBefore?: number;
   creditsAfter?: number;
 }

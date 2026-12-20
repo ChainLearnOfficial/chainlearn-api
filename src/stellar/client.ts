@@ -183,6 +183,9 @@ export class StellarClient {
       if (result.status === StellarSdk.rpc.Api.GetTransactionStatus.SUCCESS) {
         return { status: "SUCCESS" };
       }
+      if (result.status === StellarSdk.rpc.Api.GetTransactionStatus.NOT_FOUND) {
+        return { status: "NOT_FOUND" };
+      }
       return { status: "FAILED" };
     } catch (err) {
       if (getHttpStatus(err) === 404) return { status: "NOT_FOUND" };

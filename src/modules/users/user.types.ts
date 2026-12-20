@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { decodeActivityCursor } from "./activity-cursor.js";
 import { sanitizeText } from "../../utils/sanitize.js";
 
 // ─── Request Schemas ────────────────────────────────────────────────────────
@@ -32,7 +33,13 @@ export const userCourseProgressParamsSchema = z.object({
 });
 
 export const activityQuerySchema = z.object({
-  cursor: z.string().datetime().optional(),
+  // Opaque: pass back pagination nextCursor from the previous page (#805).
+  // A bare ISO timestamp (the old cursor format) is still accepted.
+  cursor: z
+    .string()
+    .max(512)
+    .refine((value) => decodeActivityCursor(value) !== null, "Invalid cursor")
+    .optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
@@ -121,6 +128,32 @@ export interface UserDataExport {
     amount: number | null;
     txHash: string | null;
     claimedAt: Date;
+  }[];
+  /** In-app notifications sent to the user (#807). */
+  notifications: {
+    id: string;
+    type: string;
+    title: string;
+    message: string;
+    read: boolean;
+    createdAt: Date;
+  }[];
+  /** Badges awarded to the user (#807). */
+  badges: {
+    badgeId: string;
+    badgeName: string;
+    badgeDescription: string;
+    earnedAt: Date;
+    progress: Record<string, unknown> | null;
+  }[];
+  /** Login sessions, active and revoked (#807). JWT ids are not exported. */
+  sessions: {
+    id: string;
+    deviceInfo: string | null;
+    ipAddress: string | null;
+    lastActive: Date;
+    revokedAt: Date | null;
+    createdAt: Date;
   }[];
 }
 

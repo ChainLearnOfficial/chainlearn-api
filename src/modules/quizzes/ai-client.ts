@@ -5,9 +5,12 @@ import { createTransientRetryPolicy, createCircuitBreaker } from "../../utils/re
 import { context, propagation } from "@opentelemetry/api";
 import { getRequestId } from "../../utils/request-context.js";
 
+const MAX_QUESTION_PROMPT_LENGTH = 2000;
+const MAX_OPTION_LENGTH = 500;
+
 const aiQuizQuestionSchema = z.object({
-  prompt: z.string(),
-  options: z.array(z.string()),
+  prompt: z.string().max(MAX_QUESTION_PROMPT_LENGTH),
+  options: z.array(z.string().max(MAX_OPTION_LENGTH)),
   correct_index: z.number().int(),
   correct_feedback: z.string().optional(),
   incorrect_feedback: z.string().optional(),

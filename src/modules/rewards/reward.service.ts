@@ -12,6 +12,7 @@ import {
   ForbiddenError,
   ConflictError,
   StellarError,
+  ValidationError,
 } from "../../utils/errors.js";
 import { withLock } from "../../utils/lock.js";
 import { invokeContract } from "../../stellar/transactions.js";
@@ -43,17 +44,38 @@ import {
   cacheKey,
   cacheInvalidatePattern,
 } from "../../cache/index.js";
-import { NotFoundError, ValidationError } from "../../utils/errors.js";
-import { DeductCreditsDto } from './dto/deduct-credits.dto';
+import type { DeductCreditsDto } from './dto/deduct-credits.dto.js';
 
 const REWARD_AMOUNT = 10; // credits per passed quiz
+
+async function dispatchRewardWebhook(
+  event: "reward.claimed" | "reward.queued" | "reward.pending_confirmation",
+  data: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await dispatchWebhook({
+      id: crypto.randomUUID(),
+      event,
+      timestamp: new Date(),
+      data,
+    });
+  } catch (err) {
+    logger.error({ err, event }, "Failed to dispatch reward webhook");
+    // Don't fail the claim if webhook dispatch fails
+  }
+}
 
 export async function selectSubmissionForUpdate(
   tx: Parameters<typeof db.transaction>[0] extends (arg: infer T) => any ? T : never,
   submissionId: string,
   userId?: string,
 ) {
-  const filters = [eq(quizSubmissions.id, submissionId)];
+  const filters = [
+    eq(quizSubmissions.id, submissionId),
+    // Reject superseded submissions — retrying a passed quiz must not farm
+    // an additional reward for the same module (#768).
+    eq(quizSubmissions.superseded, false),
+  ];
   if (userId) {
     filters.push(eq(quizSubmissions.userId, userId));
   }
@@ -113,8 +135,11 @@ async function _executeStellarRewardClaim(claimData: RewardClaimData): Promise<s
       "claim_reward",
       [
         StellarSdk.Address.fromString(claimData.stellarAddress).toScVal(),
+        StellarSdk.nativeToScVal(claimData.quizId),
         StellarSdk.nativeToScVal(claimData.score, { type: "u32" }),
         StellarSdk.nativeToScVal(Buffer.from(proof.signature, "base64")),
+        StellarSdk.nativeToScVal(proof.nonce),
+        StellarSdk.nativeToScVal(proof.timestamp),
       ],
     );
     stellarTxDurationSeconds.observe(
@@ -231,6 +256,25 @@ export async function processRewardClaim(
     try {
       txHash = await _executeStellarRewardClaim(claimData);
     } catch (err: unknown) {
+      if (isCircuitBreakerError(err)) {
+        logger.warn(
+          { submissionId, userId },
+          "Stellar circuit breaker open — queuing reward for later",
+        );
+        await db
+          .update(quizSubmissions)
+          .set({ rewardPending: false })
+          .where(eq(quizSubmissions.id, submissionId));
+        await enqueueReward({ submissionId, userId });
+        rewardClaimsTotal.inc({ status: "queued" });
+        await dispatchRewardWebhook("reward.queued", {
+          userId,
+          submissionId,
+          amount: REWARD_AMOUNT,
+          queued: true,
+        });
+        return false;
+      }
       logger.error(
         { err, submissionId, userId },
         "Reward claim failed — marking submission as rewardFailed",
@@ -242,6 +286,22 @@ export async function processRewardClaim(
       throw err;
     }
     await _applyRewardToDb(submissionId, userId, txHash);
+
+    if (txHash === "pending_indexer_confirmation") {
+      await dispatchRewardWebhook("reward.pending_confirmation", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+    } else {
+      await dispatchRewardWebhook("reward.claimed", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+    }
 
     return true;
   }).then(async (result) => {
@@ -358,6 +418,12 @@ export class RewardService {
             amount: REWARD_AMOUNT,
             queued: true,
           });
+          await dispatchRewardWebhook("reward.queued", {
+            userId,
+            submissionId,
+            amount: REWARD_AMOUNT,
+            queued: true,
+          });
           return {
             submissionId,
             amount: REWARD_AMOUNT,
@@ -386,6 +452,12 @@ export class RewardService {
           txHash,
           amount: REWARD_AMOUNT,
         });
+        await dispatchRewardWebhook("reward.pending_confirmation", {
+          userId,
+          submissionId,
+          txHash,
+          amount: REWARD_AMOUNT,
+        });
         logger.info(
           { userId, submissionId, txHash },
           "Reward claim pending indexer confirmation due to sequence error"
@@ -407,6 +479,12 @@ export class RewardService {
 
       rewardClaimsTotal.inc({ status: "success" });
       auditLog("reward.claimed", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+      await dispatchRewardWebhook("reward.claimed", {
         userId,
         submissionId,
         txHash,
@@ -739,23 +817,26 @@ export class RewardService {
     return leaderboard;
   }
   async deductCredits(adminId: string, userId: string, dto: DeductCreditsDto) {
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Fetch user to verify existence and current balance
-      const user = await tx.user.findUnique({
-        where: { id: userId },
-        select: { id: true, credits: true },
-      });
+    return db.transaction(async (tx) => {
+      const [user] = await tx
+        .select({ id: users.id, credits: users.credits })
+        .from(users)
+        .where(eq(users.id, userId));
 
       if (!user) {
         throw new NotFoundError(`User with ID ${userId} not found`);
       }
 
-      // 2. Validate that amount does not exceed user's balance
       if (user.credits < dto.amount) {
         throw new ValidationError({
           amount: [`Insufficient credits. User balance (${user.credits}) is less than requested deduction amount (${dto.amount}).`],
         });
       }
+
+      await tx
+        .update(users)
+        .set({ credits: user.credits - dto.amount })
+        .where(eq(users.id, userId));
     });
   }
 }

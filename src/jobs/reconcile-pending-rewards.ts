@@ -16,6 +16,8 @@ import { db } from "../config/database.js";
 import { quizSubmissions, users } from "../database/schema.js";
 import { stellarClient } from "../stellar/client.js";
 import { logger } from "../utils/logger.js";
+import crypto from "node:crypto";
+import { dispatchWebhook } from "../services/webhook-dispatcher.js";
 
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1_000; // 5 minutes
 const BATCH_LIMIT = 50;
@@ -73,14 +75,33 @@ export async function reconcilePendingRewards(): Promise<void> {
             });
             reconciled++;
             logger.info({ submissionId: submission.id, txHash: submission.txHash }, "Pending reward confirmed on-chain");
+            try {
+              await dispatchWebhook({
+                id: crypto.randomUUID(),
+                event: "reward.claimed",
+                timestamp: new Date(),
+                data: {
+                  userId: submission.userId,
+                  submissionId: submission.id,
+                  txHash: submission.txHash,
+                  amount: REWARD_AMOUNT,
+                },
+              });
+            } catch (err) {
+              logger.error({ err, submissionId: submission.id }, "Failed to dispatch reward webhook");
+            }
+          } else if (txResult.status === "NOT_FOUND") {
+            // Transaction is still being indexed by Soroban — leave it pending
+            // so the next reconcile tick picks it up again.
+            logger.info({ submissionId: submission.id }, "Reward tx not yet indexed — will retry next tick");
           } else {
-            // Transaction failed or was not found — release pending so it can be retried.
+            // Transaction definitively failed on-chain.
             await db
               .update(quizSubmissions)
               .set({ rewardPending: false, rewardFailed: true })
               .where(eq(quizSubmissions.id, submission.id));
             failed++;
-            logger.warn({ submissionId: submission.id, status: txResult.status }, "Pending reward tx not successful — marking failed");
+            logger.warn({ submissionId: submission.id, status: txResult.status }, "Pending reward tx failed on-chain — marking failed");
           }
         } catch (err) {
           // Horizon unreachable — leave pending, retry next tick.

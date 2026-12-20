@@ -197,6 +197,7 @@ export async function recoverLostJobs(): Promise<void> {
           eq(quizSubmissions.rewardClaimed, false),
           eq(quizSubmissions.rewardFailed, false),
           eq(quizSubmissions.rewardPending, false),
+          eq(quizSubmissions.superseded, false), // never auto-claim superseded submissions (#768)
           lte(quizSubmissions.submittedAt, cutoff)
         )
       )

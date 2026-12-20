@@ -44,7 +44,11 @@ export class AdminUsersController {
   ): Promise<void> {
     const { id } = request.params;
     const { reason } = request.body;
-    await adminUsersService.banUser(id, reason);
+    await adminUsersService.banUser(
+      id,
+      reason,
+      (request as AuthenticatedRequest).authUser.id,
+    );
 
     reply.send({ success: true, message: "User banned successfully" });
   }

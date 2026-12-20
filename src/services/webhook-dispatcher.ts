@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq, and, lte, isNull, sql } from "drizzle-orm";
+import { eq, and, or, lte, isNull, sql } from "drizzle-orm";
 import { db } from "../config/database.js";
 import { webhooks, webhookAttempts } from "../database/schema.js";
 import { logger } from "../utils/logger.js";
@@ -50,7 +50,12 @@ async function sendWebhook(
   url: string,
   payload: WebhookPayload,
   secret: string
-): Promise<{ success: boolean; statusCode?: number; error?: string }> {
+): Promise<{
+  success: boolean;
+  retryable: boolean;
+  statusCode?: number;
+  error?: string;
+}> {
   const { timestamp, signature } = createSignature(payload, secret);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000); // 30 second timeout
@@ -76,7 +81,7 @@ async function sendWebhook(
         { requestId, webhookId, url, event: payload.event, statusCode: response.status },
         "Webhook delivered successfully"
       );
-      return { success: true, statusCode: response.status };
+      return { success: true, retryable: false, statusCode: response.status };
     }
 
     // 4xx errors (except 429) are not retried — client error, not server error
@@ -87,6 +92,7 @@ async function sendWebhook(
       );
       return {
         success: false,
+        retryable: false,
         statusCode: response.status,
         error: `Client error: ${response.status}`,
       };
@@ -94,15 +100,20 @@ async function sendWebhook(
 
     return {
       success: response.ok,
+      retryable: !response.ok,
       statusCode: response.status,
     };
   } catch (err: any) {
     if (err.name === "AbortError") {
       logger.warn({ url, timeoutMs: 30_000 }, "Webhook request timed out");
-      return { success: false, error: `Request timed out after 30000ms` };
+      return {
+        success: false,
+        retryable: true,
+        error: `Request timed out after 30000ms`,
+      };
     }
     logger.error({ url, err }, "Webhook dispatch failed");
-    return { success: false, error: err.message };
+    return { success: false, retryable: true, error: err.message };
   } finally {
     clearTimeout(timeout);
   }
@@ -150,11 +161,18 @@ export async function dispatchWebhook(
         statusCode: result.statusCode ?? null,
         errorMessage: result.error ?? null,
         succeededAt: result.success ? new Date() : null,
+        failedAt:
+          !result.success && !result.retryable ? new Date() : null,
+        // Set the first retry time at insert so a crash before scheduleRetry
+        // cannot leave the attempt with nextRetryAt NULL and therefore stranded.
+        nextRetryAt: result.success
+          ? null
+          : new Date(Date.now() + getNextRetryDelay(0)),
       })
       .returning();
 
-    // If failed, schedule retry
-    if (!result.success) {
+    // Only retry failures the receiver might recover from
+    if (!result.success && result.retryable) {
       await scheduleRetry(attempt.id, webhook.id);
     }
   }
@@ -214,6 +232,10 @@ async function scheduleRetry(attemptId: string, webhookId: string): Promise<void
  */
 export async function processWebhookRetries(): Promise<void> {
   const now = new Date();
+  // Legacy orphan rows (nextRetryAt NULL from before insert-time scheduling)
+  // become eligible once they are older than one initial retry delay, so they
+  // get retried or moved to a terminal failedAt instead of staying in limbo.
+  const orphanCutoff = new Date(now.getTime() - INITIAL_RETRY_DELAY_MS);
 
   // Find all failed attempts whose retry time has passed
   const readyForRetry = await db
@@ -221,7 +243,13 @@ export async function processWebhookRetries(): Promise<void> {
     .from(webhookAttempts)
     .where(
       and(
-        lte(webhookAttempts.nextRetryAt, now),
+        or(
+          lte(webhookAttempts.nextRetryAt, now),
+          and(
+            isNull(webhookAttempts.nextRetryAt),
+            lte(webhookAttempts.createdAt, orphanCutoff)
+          )
+        ),
         isNull(webhookAttempts.succeededAt),
         isNull(webhookAttempts.failedAt)
       )
@@ -272,9 +300,24 @@ export async function processWebhookRetries(): Promise<void> {
         { webhookId: webhook.id, event: attempt.event, attemptId: attempt.id },
         "Webhook retry succeeded"
       );
-    } else {
+    } else if (result.retryable) {
       // Schedule another retry
       await scheduleRetry(attempt.id, webhook.id);
+    } else {
+      // Permanent failure — mark it failed instead of retrying
+      await db
+        .update(webhookAttempts)
+        .set({
+          failedAt: new Date(),
+          statusCode: result.statusCode ?? null,
+          errorMessage: result.error ?? null,
+        })
+        .where(eq(webhookAttempts.id, attempt.id));
+
+      logger.warn(
+        { webhookId: webhook.id, event: attempt.event, attemptId: attempt.id, statusCode: result.statusCode },
+        "Webhook retry failed with non-retryable error — marking failed"
+      );
     }
   }
 }

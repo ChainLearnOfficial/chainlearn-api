@@ -54,6 +54,8 @@ function makeRow(overrides = {}) {
 
 // ── tests ─────────────────────────────────────────────────────────────────────
 
+const ADMIN_ID = "00000000-0000-0000-0000-0000000000ad";
+
 describe("AnnouncementService", () => {
   let service: InstanceType<typeof AnnouncementService>;
 
@@ -126,12 +128,12 @@ describe("AnnouncementService", () => {
         priority: "high",
         active: true,
         expiresAt: undefined,
-      });
+      }, ADMIN_ID);
 
       expect(result.id).toBe("ann-1");
       expect(auditLog).toHaveBeenCalledWith(
         "announcement.created",
-        expect.objectContaining({ announcementId: "ann-1" }),
+        expect.objectContaining({ announcementId: "ann-1", actorId: ADMIN_ID }),
       );
     });
   });
@@ -143,7 +145,7 @@ describe("AnnouncementService", () => {
       const row = makeRow({ title: "Updated title" });
       mockDb.update.mockReturnValue(makeChain([row]));
 
-      const result = await service.update("ann-1", { title: "Updated title" });
+      const result = await service.update("ann-1", { title: "Updated title" }, ADMIN_ID);
 
       expect(result.title).toBe("Updated title");
     });
@@ -151,7 +153,7 @@ describe("AnnouncementService", () => {
     it("throws NotFoundError when announcement does not exist", async () => {
       mockDb.update.mockReturnValue(makeChain([]));
 
-      await expect(service.update("missing", { title: "x" })).rejects.toThrow(NotFoundError);
+      await expect(service.update("missing", { title: "x" }, ADMIN_ID)).rejects.toThrow(NotFoundError);
     });
   });
 });

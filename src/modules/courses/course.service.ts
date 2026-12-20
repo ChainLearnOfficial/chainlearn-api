@@ -647,6 +647,8 @@ export class CourseService {
         cacheInvalidatePattern(cacheKeyPattern("courses", "popular")),
         cacheDel(cacheKey("user", "progress", userId)),
         cacheDel(cacheKey("user", "enrollments", userId)),
+        cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),
+        cacheDel(cacheKey("user", "course-progress", userId, courseId)),
         cacheInvalidatePattern(cacheKeyPattern("user", "activity", userId)),
       ]);
       const failed = invalidations.filter((r) => r.status === "rejected");
@@ -709,10 +711,15 @@ export class CourseService {
       }
 
       const invalidations = await Promise.allSettled([
+        cacheInvalidatePattern("chainlearn:courses:list:*"),
         cacheDel(cacheKey("courses", "detail", courseId)),
         cacheDel(cacheKey("courses", "stats")),
+        cacheInvalidatePattern(cacheKeyPattern("courses", "popular")),
+        cacheInvalidatePattern(cacheKeyPattern("courses", "enrolled-users", courseId)),
         cacheDel(cacheKey("user", "progress", userId)),
         cacheDel(cacheKey("user", "enrollments", userId)),
+        cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),
+        cacheDel(cacheKey("user", "course-progress", userId, courseId)),
         cacheInvalidatePattern(cacheKeyPattern("user", "activity", userId)),
       ]);
       const failed = invalidations.filter((r) => r.status === "rejected");
@@ -1439,7 +1446,7 @@ export class CourseService {
           .select({
             userId: quizSubmissions.userId,
             quizCount: count(),
-            averageScore: sql<string | null>`AVG(${quizSubmissions.score})`,
+            averageScore: sql<string | null>`AVG(${quizSubmissions.score}::numeric / NULLIF(jsonb_array_length(${quizzes.questions}), 0) * 100)`,
           })
           .from(quizSubmissions)
           .innerJoin(quizzes, eq(quizSubmissions.quizId, quizzes.id))
@@ -1901,10 +1908,14 @@ export class CourseService {
       // One query for every quiz on the course, grouped by module. Doing it
       // per module would issue len(modules) round trips for a check that's
       // on an admin's publish path.
+      // Fix #770: questions is not functionally dependent on moduleId, so it
+      // cannot appear unaggregated alongside GROUP BY moduleId. Use SUM of the
+      // per-row array length to total question counts across all quizzes in a
+      // module correctly.
       const quizRows = await db
         .select({
           moduleId: quizzes.moduleId,
-          questionCount: sql<number>`jsonb_array_length(${quizzes.questions})`,
+          questionCount: sql<number>`SUM(jsonb_array_length(${quizzes.questions}))`,
         })
         .from(quizzes)
         .where(eq(quizzes.courseId, courseId))
@@ -2737,7 +2748,7 @@ export class CourseService {
     // first argument and an interval cast both accept a plain text
     // parameter in Postgres, so there's no need to interpolate raw SQL text
     // here even though trunc/interval only ever come from the maps above.
-    const [trendRows] = await Promise.all([
+    const [trendRows, totalResult] = await Promise.all([
       db
         .select({
           date: sql<string>`date_trunc(${trunc}, ${enrollments.enrolledAt})::date`,
@@ -2768,7 +2779,7 @@ export class CourseService {
       range: query.range,
       granularity: query.granularity,
       trends,
-      totalEnrollments: trendRows.reduce((sum, r) => sum + r.count, 0),
+      totalEnrollments: totalResult[0]?.value ?? 0,
       generatedAt: new Date(),
     };
 

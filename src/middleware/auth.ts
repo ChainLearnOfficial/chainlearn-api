@@ -127,7 +127,11 @@ export async function adminGuard(
   request: FastifyRequest,
   _reply: FastifyReply,
 ): Promise<void> {
-  const { authUser } = request as AuthenticatedRequest;
+  const { authUser } = request as Partial<AuthenticatedRequest>;
+
+  if (!authUser) {
+    throw new UnauthorizedError("Authentication required");
+  }
 
   if (!authUser.isAdmin) {
     throw new ForbiddenError("Admin access required");

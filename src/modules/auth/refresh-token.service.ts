@@ -111,59 +111,96 @@ export async function revokeRefreshFamily(
   logger.info({ familyId, reason }, "Refresh token family revoked");
 }
 
+const ROTATE_REFRESH_TOKEN_LUA = `
+local activeKey = KEYS[1]
+local consumedKey = KEYS[2]
+local revokedPrefix = KEYS[3]
+local ttl = tonumber(ARGV[1])
+local now = tonumber(ARGV[2])
+
+local raw = redis.call('GET', activeKey)
+if not raw then
+  local familyId = redis.call('GET', consumedKey)
+  if familyId then
+    redis.call('SETEX', revokedPrefix .. familyId, ttl, '1')
+    return {'REUSED', familyId}
+  end
+  return {'MISSING', ''}
+end
+
+redis.call('DEL', activeKey)
+
+local ok, record = pcall(cjson.decode, raw)
+if not ok or type(record) ~= 'table' or not record['familyId'] then
+  return {'CORRUPT', ''}
+end
+
+local familyId = tostring(record['familyId'])
+if redis.call('GET', revokedPrefix .. familyId) then
+  return {'REVOKED', familyId}
+end
+
+if tonumber(record['expiresAt'] or 0) <= now then
+  return {'EXPIRED', familyId}
+end
+
+redis.call('SETEX', consumedKey, ttl, familyId)
+return {'OK', raw}
+`;
+
 /**
  * Validate and atomically consume `token`, returning its stored record plus
  * a freshly minted replacement token in the same family.
  *
- * Single-use: the active key is removed with GETDEL, so two concurrent
- * refreshes cannot both succeed and a second call with the same token
- * finds nothing. A token that was already rotated once (present in the
- * consumed set) is a replay — the standard signal of a stolen token — and
- * trips revocation of the whole family before rejecting.
+ * Single-use & race-free: a single Redis Lua script atomically reads and
+ * deletes the active key, checks family revocation and expiry, and writes
+ * the consumed marker. A concurrent replay can never observe the token as
+ * both absent and unconsumed, so any replay deterministically revokes the
+ * entire token family.
  */
 export async function rotateRefreshToken(token: string): Promise<{
   record: RefreshTokenRecord;
   next: IssuedRefreshToken;
 }> {
   const hash = hashToken(token);
+  const [status, payload] = (await redis.eval(
+    ROTATE_REFRESH_TOKEN_LUA,
+    3,
+    `${ACTIVE_PREFIX}${hash}`,
+    `${CONSUMED_PREFIX}${hash}`,
+    FAMILY_REVOKED_PREFIX,
+    String(REFRESH_TOKEN_TTL_SECONDS),
+    String(nowSeconds()),
+  )) as [string, string];
 
-  const raw = await redis.getdel(`${ACTIVE_PREFIX}${hash}`);
-  if (!raw) {
-    const familyId = await redis.get(`${CONSUMED_PREFIX}${hash}`);
-    if (familyId) {
-      await revokeRefreshFamily(familyId, "refresh-token-reuse");
-      logger.warn(
-        { familyId },
-        "Refresh token reuse detected — revoking family",
-      );
-    }
+  if (status === "REUSED") {
+    logger.warn(
+      { familyId: payload },
+      "Refresh token reuse detected — revoking family",
+    );
+    throw new UnauthorizedError("Invalid or expired refresh token");
+  }
+
+  if (status === "REVOKED") {
+    throw new UnauthorizedError("Refresh token has been revoked");
+  }
+
+  if (status === "CORRUPT") {
+    logger.warn("Stored refresh token record is not valid JSON");
+    throw new UnauthorizedError("Invalid or expired refresh token");
+  }
+
+  if (status !== "OK") {
     throw new UnauthorizedError("Invalid or expired refresh token");
   }
 
   let record: RefreshTokenRecord;
   try {
-    record = JSON.parse(raw) as RefreshTokenRecord;
+    record = JSON.parse(payload) as RefreshTokenRecord;
   } catch (err) {
     logger.warn({ err }, "Stored refresh token record is not valid JSON");
     throw new UnauthorizedError("Invalid or expired refresh token");
   }
-
-  if (await isFamilyRevoked(record.familyId)) {
-    throw new UnauthorizedError("Refresh token has been revoked");
-  }
-
-  if (record.expiresAt <= nowSeconds()) {
-    throw new UnauthorizedError("Invalid or expired refresh token");
-  }
-
-  // Remember this token as spent so a future replay is caught above. Kept
-  // for a full TTL — long enough to still be around if a stolen copy is
-  // presented late in the window.
-  await redis.setex(
-    `${CONSUMED_PREFIX}${hash}`,
-    REFRESH_TOKEN_TTL_SECONDS,
-    record.familyId,
-  );
 
   const next = await mintInFamily(
     record.userId,

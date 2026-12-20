@@ -22,6 +22,7 @@ import { NotFoundError, ValidationError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { auditLog } from "../../audit/index.js";
 import { revokeToken } from "../../middleware/auth.js";
+import { computeConsecutiveStreak } from "../../utils/streak.js";
 import {
   cacheGet,
   cacheSet,
@@ -1143,39 +1144,9 @@ export class UserService {
 
     // Compute learning streak: consecutive days (ending today or yesterday)
     // with at least one submission.
-    let learningStreak = 0;
-    if (submissionDateRows.length > 0) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-
-      const dateSet = new Set(
-        submissionDateRows.map((r) => r.date),
-      );
-
-      // Start from today; if no submission today, start from yesterday.
-      let cursor = today;
-      if (!dateSet.has(cursor.toISOString().split("T")[0])) {
-        cursor = yesterday;
-        if (!dateSet.has(cursor.toISOString().split("T")[0])) {
-          learningStreak = 0;
-        } else {
-          // Count backwards from yesterday
-          learningStreak = 0;
-          while (dateSet.has(cursor.toISOString().split("T")[0])) {
-            learningStreak++;
-            cursor.setDate(cursor.getDate() - 1);
-          }
-        }
-      } else {
-        learningStreak = 0;
-        while (dateSet.has(cursor.toISOString().split("T")[0])) {
-          learningStreak++;
-          cursor.setDate(cursor.getDate() - 1);
-        }
-      }
-    }
+    const learningStreak = computeConsecutiveStreak(
+      submissionDateRows.map((r) => r.date),
+    );
 
     // Estimate total study time: ~5 minutes per quiz submission (heuristic).
     const quizzesTaken = quizAggResult?.quizCount ?? 0;

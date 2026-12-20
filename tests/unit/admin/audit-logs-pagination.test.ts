@@ -66,12 +66,10 @@ describe("AuditService.listLogs cursor pagination (#482)", () => {
     expect(result.nextCursor).toBeNull();
   });
 
-  it("ignores offset when a cursor is provided", async () => {
+  it("ignores offset and skips COUNT(*) when a cursor is provided", async () => {
     const cursor = encodeCursor({ createdAt: new Date(2026, 0, 5), id: "cursor-row" });
     const rows = [makeRow("row-a", new Date(2026, 0, 4))];
-    mockDb.select
-      .mockImplementationOnce(() => countChain(5))
-      .mockImplementationOnce(() => rowsChain(rows));
+    mockDb.select.mockImplementationOnce(() => rowsChain(rows));
 
     const result = await auditService.listLogs({
       limit: 20,
@@ -79,16 +77,15 @@ describe("AuditService.listLogs cursor pagination (#482)", () => {
       cursor,
     } as any);
 
+    expect(mockDb.select).toHaveBeenCalledTimes(1);
     expect(result.logs).toHaveLength(1);
+    expect(result.total).toBeUndefined();
   });
 
-  it("treats an unparseable cursor as absent rather than throwing", async () => {
-    mockDb.select
-      .mockImplementationOnce(() => countChain(0))
-      .mockImplementationOnce(() => rowsChain([]));
-
+  it("rejects an unparseable cursor with ValidationError", async () => {
     await expect(
       auditService.listLogs({ limit: 20, offset: 0, cursor: "garbage" } as any),
-    ).resolves.toEqual({ logs: [], total: 0, nextCursor: null });
+    ).rejects.toThrow("Validation failed");
+    expect(mockDb.select).not.toHaveBeenCalled();
   });
 });

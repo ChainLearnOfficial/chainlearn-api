@@ -8,6 +8,7 @@ import { Counter } from "prom-client";
 const inFlightFetches = new Map<string, Promise<unknown>>();
 
 const DEFAULT_TTL = 60;
+const CACHE_MISS = Symbol("cache_miss");
 
 export const cacheHits = new Counter({
   name: "cache_hits_total",
@@ -50,15 +51,15 @@ export function cacheKeyPattern(
   return `${cacheKey(namespace, ...parts)}${parts.length > 0 ? ":" : ""}*`;
 }
 
-export async function cacheGet<T>(
+async function cacheGetEntry<T>(
   namespace: string,
   key: string,
-): Promise<T | null> {
+): Promise<T | typeof CACHE_MISS> {
   try {
     const raw = await redis.get(key);
-    if (!raw) {
+    if (raw === null) {
       cacheMisses.labels({ namespace }).inc();
-      return null;
+      return CACHE_MISS;
     }
     cacheHits.labels({ namespace }).inc();
     return JSON.parse(raw) as T;
@@ -67,8 +68,16 @@ export async function cacheGet<T>(
       { err, key },
       "Cache read failed - Degrading gracefully to database",
     );
-    return null;
+    return CACHE_MISS;
   }
+}
+
+export async function cacheGet<T>(
+  namespace: string,
+  key: string,
+): Promise<T | null> {
+  const result = await cacheGetEntry<T>(namespace, key);
+  return result === CACHE_MISS ? null : result;
 }
 
 export async function cacheSet<T>(
@@ -102,8 +111,8 @@ export async function cacheGetOrSet<T>(
   fetchFn: () => Promise<T>,
   ttl: number = DEFAULT_TTL,
 ): Promise<T> {
-  const cached = await cacheGet<T>(namespace, key);
-  if (cached !== null) return cached;
+  const cached = await cacheGetEntry<T>(namespace, key);
+  if (cached !== CACHE_MISS) return cached;
 
   // Another request for this key is already in flight — join it.
   const existing = inFlightFetches.get(key);
@@ -114,7 +123,9 @@ export async function cacheGetOrSet<T>(
   // We are the winner: fetch and populate the cache.
   const fetching = fetchFn()
     .then(async (value) => {
-      await cacheSet(key, value, ttl);
+      if (value !== undefined) {
+        await cacheSet(key, value, ttl);
+      }
       return value;
     })
     .finally(() => {

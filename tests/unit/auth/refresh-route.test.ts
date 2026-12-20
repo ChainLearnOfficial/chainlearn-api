@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyJwt from "@fastify/jwt";
+import { Keypair } from "@stellar/stellar-sdk";
 
 const store = new Map<string, string>();
 
@@ -29,6 +30,44 @@ vi.mock("../../../src/config/redis.js", () => ({
       store.delete(key);
       return value;
     }),
+    eval: vi.fn(
+      async (
+        _script: string,
+        _numKeys: number,
+        activeKey: string,
+        consumedKey: string,
+        revokedPrefix: string,
+        _ttl: string,
+        nowStr: string,
+      ) => {
+        const now = Number(nowStr);
+        const raw = store.get(activeKey);
+        if (!raw) {
+          const familyId = store.get(consumedKey);
+          if (familyId) {
+            store.set(`${revokedPrefix}${familyId}`, "1");
+            return ["REUSED", familyId];
+          }
+          return ["MISSING", ""];
+        }
+        store.delete(activeKey);
+        let record: { familyId?: string; expiresAt?: number };
+        try {
+          record = JSON.parse(raw);
+        } catch {
+          return ["CORRUPT", ""];
+        }
+        if (!record?.familyId) return ["CORRUPT", ""];
+        if (store.has(`${revokedPrefix}${record.familyId}`)) {
+          return ["REVOKED", record.familyId];
+        }
+        if ((record.expiresAt ?? 0) <= now) {
+          return ["EXPIRED", record.familyId];
+        }
+        store.set(consumedKey, record.familyId);
+        return ["OK", raw];
+      },
+    ),
   },
 }));
 
@@ -51,8 +90,8 @@ import { authService } from "../../../src/modules/auth/auth.service.js";
 
 const USER = {
   id: "33333333-3333-4333-8333-333333333333",
-  // 56-char, G-prefixed — satisfies verifySchema's shape checks.
-  stellarAddress: "G" + "A".repeat(55),
+  // Valid Ed25519 Stellar public key — satisfies verifySchema's strkey checksum check.
+  stellarAddress: Keypair.random().publicKey(),
   displayName: null,
   isNewUser: false,
 };
@@ -222,5 +261,55 @@ describe("POST /api/v1/auth/refresh (#275)", () => {
       payload: { refreshToken },
     });
     expect(afterLogout.statusCode).toBe(401);
+  });
+
+  it("rejects refresh and burns the family for banned users", async () => {
+    const { refreshToken } = await login();
+
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: null,
+      bannedAt: new Date(),
+    });
+
+    const bannedRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(bannedRes.statusCode).toBe(403);
+
+    // Even if unbanned later, the refresh family was burned.
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: null,
+      bannedAt: null,
+    });
+    const retryRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(retryRes.statusCode).toBe(401);
+  });
+
+  it("rejects refresh and burns the family for soft-deleted users", async () => {
+    const { refreshToken } = await login();
+
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: new Date(),
+      bannedAt: null,
+    });
+
+    const deletedRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(deletedRes.statusCode).toBe(401);
   });
 });

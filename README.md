@@ -63,67 +63,109 @@ The API will be available at `http://localhost:3000`.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `NODE_ENV` | Environment mode | `development` |
+| `NODE_ENV` | Environment mode (`development`, `production`, `test`) | `development` |
 | `PORT` | Server port | `3000` |
 | `HOST` | Bind address | `0.0.0.0` |
 | `DATABASE_URL` | PostgreSQL connection string | *required* |
 | `REDIS_URL` | Redis connection string | `redis://localhost:6379` |
+| `CORS_ORIGINS` | Comma-separated allow-list of browser origins | *env default* |
 | `JWT_SECRET` | JWT signing secret (64+ chars / 256-bit, non-placeholder) | *required* |
+| `JWT_SECRET_PREVIOUS` | Comma-separated previous JWT secrets for key rotation | *optional* |
 | `STELLAR_NETWORK` | `testnet` or `mainnet` | `testnet` |
 | `STELLAR_HORIZON_URL` | Horizon server URL | *required* |
 | `STELLAR_SOROBAN_RPC_URL` | Soroban RPC URL | *required* |
-| `STELLAR_PLATFORM_SECRET` | Platform wallet secret key | *required* |
+| `STELLAR_PLATFORM_SECRET` | Platform wallet secret key (`S...`) | *required* |
 | `STELLAR_QUIZ_CONTRACT_ID` | Quiz Soroban contract address | *required* |
 | `STELLAR_REWARD_CONTRACT_ID` | Reward Soroban contract address | *required* |
 | `STELLAR_CREDENTIAL_CONTRACT_ID` | Credential Soroban contract address | *required* |
+| `STELLAR_PROGRESS_TRACKER_CONTRACT_ID` | Optional on-chain `contentHash` verification contract | *optional* |
 | `RATE_LIMIT_MAX` | Max requests per window | `100` |
 | `RATE_LIMIT_WINDOW_MS` | Rate limit window (ms) | `60000` |
+| `MAX_ENROLLMENTS` | Max active (uncompleted) enrollments per user | `10` |
+| `REQUEST_TIMEOUT_MS` | Global HTTP request timeout (ms) | `30000` |
+| `QUIZ_GENERATION_TIMEOUT_MS` | Timeout for AI quiz generation requests (ms) | `60000` |
+| `REQUEST_BODY_LIMIT_BYTES` | Max JSON request body size (bytes) | `1048576` |
+| `MULTIPART_BODY_LIMIT_BYTES` | Max multipart upload size (bytes) | `5242880` |
+| `AVATAR_UPLOAD_MAX_BYTES` | Max user avatar file size (bytes) | `2097152` |
+| `AVATAR_UPLOAD_DIR` | Directory for uploaded user avatars | `uploads/avatars` |
+| `PUBLIC_BASE_URL` | Public base URL used in download/avatar links | *optional* |
+| `AI_SERVICE_URL` | Base URL for `chainlearn-ai` service | `http://localhost:8000` |
+| `AI_TIMEOUT_MS` | AI service request timeout (ms) | `30000` |
 
 ## API Endpoints
+
+All versioned API endpoints are served under the `/api/v1` prefix. Interactive OpenAPI (Swagger) documentation is available at `/docs`.
 
 ### Authentication
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/auth/challenge` | Generate SEP-10 challenge |
-| `POST` | `/api/auth/verify` | Verify signed challenge, get JWT |
+| `POST` | `/api/v1/auth/challenge` | Generate SEP-10 challenge |
+| `POST` | `/api/v1/auth/verify` | Verify signed challenge, get JWT & refresh token |
+| `POST` | `/api/v1/auth/refresh` | Rotate refresh token and issue new access token |
+| `POST` | `/api/v1/auth/logout` | Revoke current JWT and optional refresh family |
+| `GET` | `/api/v1/auth/sessions` | List active sessions |
 
 ### Users
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/users/me` | Get authenticated user profile |
-| `PUT` | `/api/users/me` | Update user profile |
-| `GET` | `/api/users/me/progress` | Get learning progress stats |
+| `GET` | `/api/v1/users/me` | Get authenticated user profile |
+| `PUT` | `/api/v1/users/me` | Update user profile |
+| `GET` | `/api/v1/users/me/progress` | Get learning progress stats |
+| `GET` | `/api/v1/users/me/certificates` | List earned certificates |
+| `GET` | `/api/v1/users/me/badges` | List earned and available badges |
+| `GET` | `/api/v1/users/me/notifications` | List user notifications |
 
 ### Courses
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/courses` | List available courses |
-| `GET` | `/api/courses/:id` | Get course details |
-| `POST` | `/api/courses/:id/enroll` | Enroll in a course |
+| `GET` | `/api/v1/courses` | List available courses |
+| `GET` | `/api/v1/courses/:id` | Get course details |
+| `GET` | `/api/v1/courses/:id/syllabus` | Get course syllabus |
+| `POST` | `/api/v1/courses/:id/enroll` | Enroll in a course (supports `?ref=`) |
+| `POST` | `/api/v1/courses/:id/waitlist` | Join a course waitlist |
+| `DELETE` | `/api/v1/courses/:id/waitlist` | Leave a course waitlist |
+| `GET` | `/api/v1/courses/share/:code` | Resolve a course share/referral link |
 
 ### Quizzes
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/quizzes/generate` | Generate a quiz for a module |
-| `POST` | `/api/quizzes/:id/submit` | Submit quiz answers |
+| `POST` | `/api/v1/quizzes/generate` | Generate a quiz for a module |
+| `POST` | `/api/v1/quizzes/:id/submit` | Submit quiz answers |
+| `POST` | `/api/v1/quizzes/:id/feedback` | Submit question feedback |
+| `GET` | `/api/v1/quizzes/:id/feedback/summary` | Get per-question feedback summary (admin) |
 
 ### Rewards
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/rewards/claim` | Claim reward for passed quiz |
-| `GET` | `/api/rewards/history` | Get reward claim history |
+| `POST` | `/api/v1/rewards/claim` | Claim reward for passed quiz |
+| `GET` | `/api/v1/rewards/history` | Get reward claim history |
+| `GET` | `/api/v1/rewards/leaderboard` | Get rewards leaderboard |
 
 ### Credentials
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/credentials/mint` | Mint course completion NFT |
-| `GET` | `/api/credentials` | List user credentials |
+| `POST` | `/api/v1/credentials/mint` | Mint course completion NFT |
+| `GET` | `/api/v1/credentials` | List user credentials |
+| `GET` | `/api/v1/credentials/:id/certificate` | Download credential certificate |
+
+### Announcements & Admin
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/announcements` | List published announcements |
+| `GET` | `/api/v1/admin/dashboard` | Admin platform dashboard stats |
+| `GET` | `/api/v1/admin/users` | Search and list users |
+| `GET` | `/api/v1/admin/audit-logs` | Paginated audit log listing |
+| `GET` | `/api/v1/admin/courses` | Admin course management |
+| `GET` | `/api/v1/admin/badges` | Admin badge definitions |
+| `GET` | `/api/v1/admin/webhooks` | Admin webhook management |
+| `GET` | `/api/v1/admin/announcements` | Admin announcement management |
 
 ### Health
 
@@ -195,7 +237,6 @@ src/
 │   └── [module]/
 │       ├── *.controller.ts  # Request handlers
 │       ├── *.service.ts     # Business logic
-│       ├── *.model.ts       # Drizzle table references
 │       ├── *.routes.ts      # Route definitions
 │       └── *.types.ts       # Zod schemas + TypeScript types
 ├── stellar/               # Stellar SDK wrappers

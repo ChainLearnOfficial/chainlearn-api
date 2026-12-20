@@ -14,7 +14,11 @@ vi.mock("../../../src/cache/index.js", () => ({
 
 import { db } from "../../../src/config/database.js";
 import { cacheGet, cacheSet } from "../../../src/cache/index.js";
-import { DashboardService } from "../../../src/modules/admin/dashboard.service.js";
+import {
+  DashboardService,
+  startOfDay,
+  startOfMonth,
+} from "../../../src/modules/admin/dashboard.service.js";
 
 // Helper: make db.select().from().where() return a single-row result.
 function mockSelect(value: unknown) {
@@ -154,5 +158,34 @@ describe("DashboardService", () => {
     const stats = await service.getStats();
     // newPrevWeek = 0 → changePercent must be null
     expect(stats.trends.newUsers.changePercent).toBeNull();
+  });
+
+  describe("UTC window boundaries", () => {
+    it("computes startOfDay and startOfMonth in UTC regardless of TZ", () => {
+      // 2026-03-01T02:30:00Z is Feb 28 in America/New_York (UTC-5) and Mar 1 in Asia/Tokyo (UTC+9).
+      const instant = new Date("2026-03-01T02:30:00.000Z");
+      const originalTz = process.env.TZ;
+
+      try {
+        process.env.TZ = "America/New_York";
+        const nyDay = startOfDay(instant);
+        const nyMonth = startOfMonth(instant);
+
+        process.env.TZ = "Asia/Tokyo";
+        const tokyoDay = startOfDay(instant);
+        const tokyoMonth = startOfMonth(instant);
+
+        expect(nyDay.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+        expect(tokyoDay.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+        expect(nyMonth.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+        expect(tokyoMonth.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+      } finally {
+        if (originalTz === undefined) {
+          delete process.env.TZ;
+        } else {
+          process.env.TZ = originalTz;
+        }
+      }
+    });
   });
 });

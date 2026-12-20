@@ -8,7 +8,8 @@ export function registerMetricsHook(app: FastifyInstance): void {
   });
 
   app.addHook("onResponse", (request: FastifyRequest & { _metricsStart?: bigint }, reply, done) => {
-    const route = (request.routeOptions as { url?: string } | undefined)?.url ?? request.url;
+    const route =
+      (request.routeOptions as { url?: string } | undefined)?.url || "unmatched";
     const labels = {
       method: request.method,
       route,

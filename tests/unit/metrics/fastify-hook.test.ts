@@ -81,4 +81,30 @@ describe("Metrics Fastify Hook", () => {
     expect(httpRequestsTotal.inc).toHaveBeenCalled();
     expect(done).toHaveBeenCalled();
   });
+
+  it("should label unmatched requests as 'unmatched' instead of raw request.url", () => {
+    const done = vi.fn();
+    for (let i = 0; i < 5; i++) {
+      onResponseHandler(
+        {
+          method: "GET",
+          url: `/nonexistent-${i}?token=secret-${i}`,
+          routeOptions: {},
+          _metricsStart: process.hrtime.bigint(),
+        },
+        { statusCode: 404 },
+        done,
+      );
+    }
+
+    const calls = vi.mocked(httpRequestsTotal.inc).mock.calls;
+    expect(calls).toHaveLength(5);
+    for (const [labels] of calls) {
+      expect(labels).toEqual({
+        method: "GET",
+        route: "unmatched",
+        status_code: "404",
+      });
+    }
+  });
 });

@@ -88,12 +88,13 @@ export class CourseController {
    * Enroll the authenticated user in a course.
    */
   async enroll(
-    request: FastifyRequest<{ Params: CourseIdParams }>,
+    request: FastifyRequest<{ Params: CourseIdParams; Querystring: EnrollCourseQuery }>,
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
+    const { ref } = request.query ?? {};
     const { authUser } = request as AuthenticatedRequest;
-    const { contentHashMismatch } = await courseService.enroll(authUser.id, id);
+    const { contentHashMismatch } = await courseService.enroll(authUser.id, id, ref);
 
     if (contentHashMismatch) {
       reply.header(
@@ -278,7 +279,8 @@ export class CourseController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    const syllabus = await courseService.getSyllabus(id);
+    const viewerId = (request as Partial<AuthenticatedRequest>).authUser?.id;
+    const syllabus = await courseService.getSyllabus(id, viewerId);
 
     reply.send({ success: true, data: syllabus });
   }

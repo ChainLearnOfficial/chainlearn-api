@@ -58,9 +58,6 @@ describe("Admin Audit Logs API (#289)", () => {
   });
 
   afterAll(async () => {
-    for (const id of insertedIds) {
-      await db.delete(auditLogs).where(eq(auditLogs.id, id));
-    }
     await db.delete(users).where(eq(users.id, adminUserId));
     await db.delete(users).where(eq(users.id, nonAdminUserId));
     await app.close();

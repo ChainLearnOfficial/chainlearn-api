@@ -153,7 +153,7 @@ export async function courseRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
     "/:id/syllabus",
     {
-      preHandler: [validate({ params: courseIdParamsSchema })],
+      preHandler: [optionalAuth, validate({ params: courseIdParamsSchema })],
       schema: {
         description: "Get the full course syllabus with module descriptions, estimated duration, and learning objectives (#373)",
         tags: ["courses"],
@@ -459,7 +459,6 @@ export async function courseRoutes(app: FastifyInstance): Promise<void> {
         params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
         body: {
           type: "object",
-          required: ["courseId"],
           properties: {
             courseId: { type: "string", format: "uuid" },
           },
@@ -480,7 +479,6 @@ export async function courseRoutes(app: FastifyInstance): Promise<void> {
         params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
         body: {
           type: "object",
-          required: ["courseId"],
           properties: {
             courseId: { type: "string", format: "uuid" },
           },

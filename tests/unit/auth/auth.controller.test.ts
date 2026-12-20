@@ -12,10 +12,25 @@ vi.mock("../../../src/modules/auth/auth.service.js", () => ({
   authService: { verifyChallenge: vi.fn() },
 }));
 
+vi.mock("../../../src/config/database.js", () => ({
+  db: {
+    query: {
+      users: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "22222222-2222-4222-8222-222222222222",
+          bannedAt: null,
+          deletedAt: null,
+        }),
+      },
+    },
+  },
+}));
+
 vi.mock("../../../src/modules/auth/refresh-token.service.js", () => ({
   issueRefreshToken: vi.fn(),
   rotateRefreshToken: vi.fn(),
   revokeRefreshToken: vi.fn().mockResolvedValue(undefined),
+  revokeRefreshFamily: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../../src/middleware/auth.js", () => ({

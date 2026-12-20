@@ -8,12 +8,19 @@ import {
 } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { auditLog } from "../../audit/index.js";
+import { withLock } from "../../utils/lock.js";
 import type {
   WaitlistEntry,
   WaitlistStatus,
   JoinWaitlistResult,
   LeaveWaitlistResult,
 } from "./waitlist.types.js";
+
+function isUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as { code?: string; cause?: { code?: string } };
+  return record.code === "23505" || record.cause?.code === "23505";
+}
 
 export class WaitlistService {
   /**
@@ -22,72 +29,80 @@ export class WaitlistService {
    * Returns position in waitlist.
    */
   async joinWaitlist(userId: string, courseId: string): Promise<JoinWaitlistResult> {
-    // Verify course exists
-    const [course] = await db.select().from(courses).where(eq(courses.id, courseId));
-    if (!course) {
-      throw new NotFoundError("Course");
-    }
+    return withLock(`waitlist:${courseId}`, async () => {
+      // Verify course exists and is active (matches CourseService.enroll)
+      const [course] = await db.select().from(courses).where(eq(courses.id, courseId));
+      if (!course || !course.isActive) {
+        throw new NotFoundError("Course");
+      }
 
-    // Check if user is already enrolled
-    const existingEnrollment = await db.query.enrollments.findFirst({
-      where: and(
-        eq(enrollments.userId, userId),
-        eq(enrollments.courseId, courseId)
-      ),
-    });
+      // Check if user is already enrolled
+      const existingEnrollment = await db.query.enrollments.findFirst({
+        where: and(
+          eq(enrollments.userId, userId),
+          eq(enrollments.courseId, courseId)
+        ),
+      });
 
-    if (existingEnrollment) {
-      throw new ConflictError("User is already enrolled in this course");
-    }
+      if (existingEnrollment) {
+        throw new ConflictError("User is already enrolled in this course");
+      }
 
-    // Check if user is already on waitlist
-    const existingWaitlist = await db.query.enrollmentWaitlist.findFirst({
-      where: and(
-        eq(enrollmentWaitlist.userId, userId),
-        eq(enrollmentWaitlist.courseId, courseId)
-      ),
-    });
+      // Check if user is already on waitlist
+      const existingWaitlist = await db.query.enrollmentWaitlist.findFirst({
+        where: and(
+          eq(enrollmentWaitlist.userId, userId),
+          eq(enrollmentWaitlist.courseId, courseId)
+        ),
+      });
 
-    if (existingWaitlist) {
-      throw new ConflictError(
-        `User is already on the waitlist at position ${existingWaitlist.position}`
-      );
-    }
+      if (existingWaitlist) {
+        throw new ConflictError(
+          `User is already on the waitlist at position ${existingWaitlist.position}`
+        );
+      }
 
-    // Get the current max position for this course
-    const maxPosResult = await db
-      .select({ maxPos: sql<number>`MAX(${enrollmentWaitlist.position})` })
-      .from(enrollmentWaitlist)
-      .where(eq(enrollmentWaitlist.courseId, courseId));
+      // Get the current max position for this course
+      const maxPosResult = await db
+        .select({ maxPos: sql<number>`MAX(${enrollmentWaitlist.position})` })
+        .from(enrollmentWaitlist)
+        .where(eq(enrollmentWaitlist.courseId, courseId));
 
-    const nextPosition = ((maxPosResult[0]?.maxPos as number) ?? 0) + 1;
+      const nextPosition = ((maxPosResult[0]?.maxPos as number) ?? 0) + 1;
 
-    // Insert into waitlist
-    const [entry] = await db
-      .insert(enrollmentWaitlist)
-      .values({
+      try {
+        await db
+          .insert(enrollmentWaitlist)
+          .values({
+            userId,
+            courseId,
+            position: nextPosition,
+          })
+          .returning();
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          throw new ConflictError("User is already on the waitlist for this course");
+        }
+        throw err;
+      }
+
+      auditLog("course.waitlist.joined", {
         userId,
         courseId,
         position: nextPosition,
-      })
-      .returning();
+      });
 
-    auditLog("course.waitlist.joined", {
-      userId,
-      courseId,
-      position: nextPosition,
+      logger.info(
+        { userId, courseId, position: nextPosition },
+        "User joined course waitlist"
+      );
+
+      return {
+        success: true,
+        position: nextPosition,
+        message: `Joined waitlist at position ${nextPosition}`,
+      };
     });
-
-    logger.info(
-      { userId, courseId, position: nextPosition },
-      "User joined course waitlist"
-    );
-
-    return {
-      success: true,
-      position: nextPosition,
-      message: `Joined waitlist at position ${nextPosition}`,
-    };
   }
 
   /**
@@ -95,60 +110,62 @@ export class WaitlistService {
    * Removes user from waitlist and reorders remaining positions.
    */
   async leaveWaitlist(userId: string, courseId: string): Promise<LeaveWaitlistResult> {
-    const entry = await db.query.enrollmentWaitlist.findFirst({
-      where: and(
-        eq(enrollmentWaitlist.userId, userId),
-        eq(enrollmentWaitlist.courseId, courseId)
-      ),
-    });
+    return withLock(`waitlist:${courseId}`, async () => {
+      const entry = await db.query.enrollmentWaitlist.findFirst({
+        where: and(
+          eq(enrollmentWaitlist.userId, userId),
+          eq(enrollmentWaitlist.courseId, courseId)
+        ),
+      });
 
-    if (!entry) {
-      throw new NotFoundError("User is not on the waitlist for this course");
-    }
-
-    // Start transaction to ensure atomic removal and position reordering
-    await db.transaction(async (tx) => {
-      // Delete the entry
-      await tx
-        .delete(enrollmentWaitlist)
-        .where(eq(enrollmentWaitlist.id, entry.id));
-
-      // Reorder positions: decrement all positions after the removed one
-      const remainingEntries = await tx
-        .select()
-        .from(enrollmentWaitlist)
-        .where(
-          and(
-            eq(enrollmentWaitlist.courseId, courseId),
-            // Only entries with position > removed position need reordering
-            gt(enrollmentWaitlist.position, entry.position)
-          )
-        )
-        .orderBy(enrollmentWaitlist.position);
-
-      for (const remaining of remainingEntries) {
-        await tx
-          .update(enrollmentWaitlist)
-          .set({ position: remaining.position - 1 })
-          .where(eq(enrollmentWaitlist.id, remaining.id));
+      if (!entry) {
+        throw new NotFoundError("User is not on the waitlist for this course");
       }
+
+      // Start transaction to ensure atomic removal and position reordering
+      await db.transaction(async (tx) => {
+        // Delete the entry
+        await tx
+          .delete(enrollmentWaitlist)
+          .where(eq(enrollmentWaitlist.id, entry.id));
+
+        // Reorder positions: decrement all positions after the removed one
+        const remainingEntries = await tx
+          .select()
+          .from(enrollmentWaitlist)
+          .where(
+            and(
+              eq(enrollmentWaitlist.courseId, courseId),
+              // Only entries with position > removed position need reordering
+              gt(enrollmentWaitlist.position, entry.position)
+            )
+          )
+          .orderBy(enrollmentWaitlist.position);
+
+        for (const remaining of remainingEntries) {
+          await tx
+            .update(enrollmentWaitlist)
+            .set({ position: remaining.position - 1 })
+            .where(eq(enrollmentWaitlist.id, remaining.id));
+        }
+      });
+
+      auditLog("course.waitlist.left", {
+        userId,
+        courseId,
+        previousPosition: entry.position,
+      });
+
+      logger.info(
+        { userId, courseId, previousPosition: entry.position },
+        "User left course waitlist"
+      );
+
+      return {
+        success: true,
+        message: "Left waitlist successfully",
+      };
     });
-
-    auditLog("course.waitlist.left", {
-      userId,
-      courseId,
-      previousPosition: entry.position,
-    });
-
-    logger.info(
-      { userId, courseId, previousPosition: entry.position },
-      "User left course waitlist"
-    );
-
-    return {
-      success: true,
-      message: "Left waitlist successfully",
-    };
   }
 
   /**
@@ -158,6 +175,11 @@ export class WaitlistService {
     userId: string,
     courseId: string
   ): Promise<WaitlistStatus> {
+    const [course] = await db.select().from(courses).where(eq(courses.id, courseId));
+    if (!course) {
+      throw new NotFoundError("Course");
+    }
+
     const totalCountResult = await db
       .select({ count: count() })
       .from(enrollmentWaitlist)

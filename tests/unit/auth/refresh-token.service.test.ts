@@ -23,6 +23,44 @@ vi.mock("../../../src/config/redis.js", () => ({
       store.delete(key);
       return value;
     }),
+    eval: vi.fn(
+      async (
+        _script: string,
+        _numKeys: number,
+        activeKey: string,
+        consumedKey: string,
+        revokedPrefix: string,
+        _ttl: string,
+        nowStr: string,
+      ) => {
+        const now = Number(nowStr);
+        const raw = store.get(activeKey);
+        if (!raw) {
+          const familyId = store.get(consumedKey);
+          if (familyId) {
+            store.set(`${revokedPrefix}${familyId}`, "1");
+            return ["REUSED", familyId];
+          }
+          return ["MISSING", ""];
+        }
+        store.delete(activeKey);
+        let record: { familyId?: string; expiresAt?: number };
+        try {
+          record = JSON.parse(raw);
+        } catch {
+          return ["CORRUPT", ""];
+        }
+        if (!record?.familyId) return ["CORRUPT", ""];
+        if (store.has(`${revokedPrefix}${record.familyId}`)) {
+          return ["REVOKED", record.familyId];
+        }
+        if ((record.expiresAt ?? 0) <= now) {
+          return ["EXPIRED", record.familyId];
+        }
+        store.set(consumedKey, record.familyId);
+        return ["OK", raw];
+      },
+    ),
   },
 }));
 
@@ -90,7 +128,7 @@ describe("refresh token service (#275)", () => {
     );
   });
 
-  it("is single-use under concurrency: only one of two racing rotations wins", async () => {
+  it("is single-use under concurrency: only one of two racing rotations wins and replay revokes the family", async () => {
     const issued = await issueRefreshToken(USER_ID, STELLAR_ADDRESS);
 
     const results = await Promise.allSettled([
@@ -98,10 +136,18 @@ describe("refresh token service (#275)", () => {
       rotateRefreshToken(issued.token),
     ]);
 
-    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const fulfilled = results.filter(
+      (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof rotateRefreshToken>>> =>
+        r.status === "fulfilled",
+    );
     const rejected = results.filter((r) => r.status === "rejected");
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
+
+    // Because the concurrent replay was detected atomically, the entire family
+    // is revoked and even the winning replacement token cannot be used.
+    const winningNext = fulfilled[0].value.next;
+    await expect(rotateRefreshToken(winningNext.token)).rejects.toThrow(/revoked/i);
   });
 
   it("detects reuse of an already-rotated token and burns the whole family", async () => {

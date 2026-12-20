@@ -5,7 +5,7 @@ import { access } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
-import jwt from "@fastify/jwt";
+import jwt, { type JWT, type VerifyOptions } from "@fastify/jwt";
 import multipart from "@fastify/multipart";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
@@ -75,6 +75,82 @@ async function processRetryJob(job: RetryJob): Promise<boolean> {
     logger.error({ err, submissionId: job.submissionId }, "Retry job failed");
     return false;
   }
+}
+
+export function wrapJwtVerifyWithRotation(
+  originalVerify: JWT["verify"],
+  previousSecrets: readonly string[],
+): JWT["verify"] {
+  const wrapped = (
+    token: string,
+    optionsOrCallback?: Partial<VerifyOptions> | ((err: Error | null, decoded: unknown) => void),
+    callback?: (err: Error | null, decoded: unknown) => void,
+  ): unknown => {
+    if (typeof optionsOrCallback === "function") {
+      return originalVerify(token, optionsOrCallback);
+    }
+    const options = optionsOrCallback;
+    try {
+      return callback
+        ? originalVerify(token, options ?? {}, callback)
+        : originalVerify(token, options);
+    } catch (err) {
+      for (const prevSecret of previousSecrets) {
+        try {
+          const fallbackOptions = {
+            ...(options ?? {}),
+            secret: prevSecret,
+          } as Partial<VerifyOptions>;
+          return callback
+            ? originalVerify(token, fallbackOptions, callback)
+            : originalVerify(token, fallbackOptions);
+        } catch {
+          // try next
+        }
+      }
+      throw err;
+    }
+  };
+  return wrapped as JWT["verify"];
+}
+
+export async function runAggregateHealthChecks(timeoutMs?: number): Promise<{
+  allHealthy: boolean;
+  checks: {
+    database: "ok" | "error";
+    redis: "ok" | "error";
+    horizon: "ok" | "error";
+    soroban: "ok" | "error";
+  };
+}> {
+  const [database, redisRes, horizon, soroban] = await Promise.all([
+    checkServiceHealth("database", () => db.execute(sql`SELECT 1`), timeoutMs),
+    checkServiceHealth("redis", () => redis.ping(), timeoutMs),
+    checkServiceHealth(
+      "stellar_horizon",
+      () => stellarClient.getHorizonServer().root(),
+      timeoutMs,
+    ),
+    checkServiceHealth(
+      "stellar_soroban",
+      () => stellarClient.checkSorobanHealth(),
+      timeoutMs,
+    ),
+  ]);
+
+  const allHealthy = [database, redisRes, horizon, soroban].every(
+    (c) => c.status === "ok",
+  );
+
+  return {
+    allHealthy,
+    checks: {
+      database: database.status === "ok" ? "ok" : "error",
+      redis: redisRes.status === "ok" ? "ok" : "error",
+      horizon: horizon.status === "ok" ? "ok" : "error",
+      soroban: soroban.status === "ok" ? "ok" : "error",
+    },
+  };
 }
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -204,21 +280,10 @@ async function buildApp(): Promise<FastifyInstance> {
   // Support key rotation: verify tokens against previous secrets when the
   // current secret fails. New tokens are always signed with the latest secret.
   if (previousSecrets.length > 0) {
-    const originalVerify = app.jwt.verify.bind(app.jwt);
-    app.jwt.verify = function (token: string, ...args: any[]) {
-      try {
-        return originalVerify(token, ...args);
-      } catch (err) {
-        for (const prevSecret of previousSecrets) {
-          try {
-            return originalVerify(token, { secret: prevSecret }, ...(args.slice(1) as []));
-          } catch {
-            // try next
-          }
-        }
-        throw err;
-      }
-    };
+    app.jwt.verify = wrapJwtVerifyWithRotation(
+      app.jwt.verify.bind(app.jwt),
+      previousSecrets,
+    );
   }
 
   await app.register(rateLimit, rateLimitOptions());
@@ -254,26 +319,11 @@ async function buildApp(): Promise<FastifyInstance> {
 
   // ─── Health Check ───────────────────────────────────────────────────────
   app.get("/health", async (_request, reply) => {
-    const [dbCheck, redisCheck, horizonCheck, sorobanCheck] =
-      await Promise.allSettled([
-        db.execute(sql`SELECT 1`),
-        redis.ping(),
-        stellarClient.getHorizonServer().root(),
-        stellarClient.checkSorobanHealth(),
-      ]);
-
-    const allHealthy = [dbCheck, redisCheck, horizonCheck, sorobanCheck].every(
-      (c) => c.status === "fulfilled",
-    );
+    const { allHealthy, checks } = await runAggregateHealthChecks();
 
     return reply.status(allHealthy ? 200 : 503).send({
       status: allHealthy ? "ready" : "not_ready",
-      checks: {
-        database: dbCheck.status === "fulfilled" ? "ok" : "error",
-        redis: redisCheck.status === "fulfilled" ? "ok" : "error",
-        horizon: horizonCheck.status === "fulfilled" ? "ok" : "error",
-        soroban: sorobanCheck.status === "fulfilled" ? "ok" : "error",
-      },
+      checks,
     });
   });
 
@@ -365,28 +415,13 @@ async function buildApp(): Promise<FastifyInstance> {
   );
 
   app.get("/health/ready", async (_request, reply) => {
-    const [dbCheck, redisCheck, horizonCheck, sorobanCheck] =
-      await Promise.allSettled([
-        db.execute(sql`SELECT 1`),
-        redis.ping(),
-        stellarClient.getHorizonServer().root(),
-        stellarClient.checkSorobanHealth(),
-      ]);
-
-    const allHealthy = [dbCheck, redisCheck, horizonCheck, sorobanCheck].every(
-      (c) => c.status === "fulfilled",
-    );
+    const { allHealthy, checks } = await runAggregateHealthChecks();
 
     return reply.status(allHealthy ? 200 : 503).send({
       status: allHealthy ? "healthy" : "degraded",
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
-      checks: {
-        database: dbCheck.status === "fulfilled" ? "ok" : "error",
-        redis: redisCheck.status === "fulfilled" ? "ok" : "error",
-        horizon: horizonCheck.status === "fulfilled" ? "ok" : "error",
-        soroban: sorobanCheck.status === "fulfilled" ? "ok" : "error",
-      },
+      checks,
     });
   });
 

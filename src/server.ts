@@ -494,7 +494,7 @@ async function start() {
     forceExit.unref();
 
     logger.info({ signal }, "Received shutdown signal");
-    stopRetryProcessor();
+    await stopRetryProcessor(SHUTDOWN_TIMEOUT_MS / 2);
     stopIdempotencyCleanup();
     stopNotificationCleanup();
     stopReconciliationJob();

@@ -12,15 +12,26 @@ export const badgeTypeSchema = z.enum([
 
 export type BadgeType = z.infer<typeof badgeTypeSchema>;
 
-export const badgeCriteriaSchema = z.object({
-  type: z.string().optional(),
-  count: z.number().int().min(1).optional().default(1),
-  threshold: z.number().optional(),
-  courseId: z.string().uuid().optional(),
-  action: z.string().optional(),
-  days: z.number().int().min(1).optional(),
-  minScore: z.number().min(0).max(100).optional(),
-}).passthrough();
+export const badgeCriteriaSchema = z
+  .object({
+    type: z.string().optional(),
+    count: z.number().int().min(1).optional(),
+    threshold: z.number().optional(),
+    courseId: z.string().uuid().optional(),
+    action: z.string().optional(),
+    days: z.number().int().min(1).optional(),
+    minScore: z.number().min(0).max(100).optional(),
+  })
+  .passthrough()
+  .superRefine((criteria, ctx) => {
+    if (criteria.action !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["action"],
+        message: "Unsupported badge criteria field: action",
+      });
+    }
+  });
 
 export const createBadgeSchema = z.object({
   name: z.string().min(1).max(255).transform(sanitizeText),

@@ -262,4 +262,54 @@ describe("POST /api/v1/auth/refresh (#275)", () => {
     });
     expect(afterLogout.statusCode).toBe(401);
   });
+
+  it("rejects refresh and burns the family for banned users", async () => {
+    const { refreshToken } = await login();
+
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: null,
+      bannedAt: new Date(),
+    });
+
+    const bannedRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(bannedRes.statusCode).toBe(403);
+
+    // Even if unbanned later, the refresh family was burned.
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: null,
+      bannedAt: null,
+    });
+    const retryRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(retryRes.statusCode).toBe(401);
+  });
+
+  it("rejects refresh and burns the family for soft-deleted users", async () => {
+    const { refreshToken } = await login();
+
+    findFirst.mockResolvedValueOnce({
+      id: USER.id,
+      stellarAddress: USER.stellarAddress,
+      deletedAt: new Date(),
+      bannedAt: null,
+    });
+
+    const deletedRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/refresh",
+      payload: { refreshToken },
+    });
+    expect(deletedRes.statusCode).toBe(401);
+  });
 });

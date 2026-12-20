@@ -556,7 +556,7 @@ export class CourseService {
   ): Promise<{ contentHashMismatch: boolean }> {
     let storedContentHash: string | null = null;
 
-    await withLock(`enroll:${userId}:${courseId}`, async () => {
+    await withLock(`enroll:${userId}`, async () => {
       await db.transaction(async (tx) => {
         const [course] = await tx
           .select()
@@ -679,7 +679,7 @@ export class CourseService {
    * a cancelled-but-not-deleted enrollment.
    */
   async dropEnrollment(userId: string, courseId: string): Promise<void> {
-    await withLock(`enroll:${userId}:${courseId}`, async () => {
+    await withLock(`enroll:${userId}`, async () => {
       const [existing] = await db
         .select({ completedAt: enrollments.completedAt })
         .from(enrollments)
@@ -747,10 +747,9 @@ export class CourseService {
    * fails only that entry rather than aborting the whole request, which is
    * what a "save these N courses" client needs.
    *
-   * Sequential rather than concurrent on purpose — enroll() takes a
-   * per-(user, course) lock and counts the user's *current* active
-   * enrollments against MAX_ENROLLMENTS, so overlapping calls would race the
-   * cap check and let a user exceed it.
+   * Sequential so each entry's per-course outcome is deterministic in the
+   * returned list; concurrent safety against MAX_ENROLLMENTS is enforced
+   * atomically by enroll()'s per-user lock (`enroll:${userId}`).
    *
    * A duplicate courseId in the request is collapsed to its first
    * occurrence: retrying it would only ever produce an "Already enrolled"

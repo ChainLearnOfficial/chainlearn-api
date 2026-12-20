@@ -83,6 +83,7 @@ export class CredentialService {
             and(
               eq(quizSubmissions.id, submissionId),
               eq(quizSubmissions.userId, userId),
+              eq(quizSubmissions.superseded, false),
             ),
           )
           .for("update");
@@ -112,6 +113,57 @@ export class CredentialService {
         if (percentage < PASSING_PERCENTAGE) {
           throw new ForbiddenError(
             `Score ${percentage}% below passing threshold of ${PASSING_PERCENTAGE}%`,
+          );
+        }
+
+        // Enforce course-wide completion: every module in the course must have
+        // a non-superseded passing submission, matching describeCompletionCertificate.
+        const [course] = await tx
+          .select()
+          .from(courses)
+          .where(eq(courses.id, courseId));
+
+        if (!course) {
+          throw new NotFoundError("Course");
+        }
+
+        const moduleIds = await this.resolveCourseModuleIds(tx, courseId, course.modules);
+        const courseSubmissionRows = moduleIds.length
+          ? await tx
+              .select({
+                moduleId: quizzes.moduleId,
+                score: quizSubmissions.score,
+                questions: quizzes.questions,
+              })
+              .from(quizSubmissions)
+              .innerJoin(quizzes, eq(quizSubmissions.quizId, quizzes.id))
+              .where(
+                and(
+                  eq(quizzes.courseId, courseId),
+                  eq(quizSubmissions.userId, userId),
+                  eq(quizSubmissions.superseded, false),
+                ),
+              )
+          : [];
+
+        const passedModuleIds = new Set<string>();
+        for (const row of courseSubmissionRows) {
+          const qs = row.questions as Array<unknown> | null;
+          if (qs && qs.length > 0 && row.score !== null) {
+            const pct = Math.round((row.score / qs.length) * 100);
+            if (pct >= PASSING_PERCENTAGE) {
+              passedModuleIds.add(row.moduleId);
+            }
+          }
+        }
+
+        const allModulesPassed =
+          moduleIds.length > 0 &&
+          moduleIds.every((id) => passedModuleIds.has(id));
+
+        if (!allModulesPassed) {
+          throw new ForbiddenError(
+            "All course modules must be completed with passing scores before minting a credential",
           );
         }
 
@@ -414,6 +466,23 @@ export class CredentialService {
    * isn't eligible, and the metadata is what a client needs to name the
    * downloaded file.
    */
+  private async resolveCourseModuleIds(
+    executor: Pick<typeof db, "select">,
+    courseId: string,
+    rawModules: unknown,
+  ): Promise<string[]> {
+    const moduleDefinitions = (rawModules ?? []) as CourseModuleDefinition[];
+    if (moduleDefinitions.length > 0) {
+      return moduleDefinitions.map((m) => m.id);
+    }
+    const moduleRows = await executor
+      .select({ moduleId: quizzes.moduleId })
+      .from(quizzes)
+      .where(eq(quizzes.courseId, courseId))
+      .groupBy(quizzes.moduleId);
+    return moduleRows.map((r) => r.moduleId);
+  }
+
   private async describeCompletionCertificate(
     userId: string,
     courseId: string,
@@ -438,18 +507,11 @@ export class CredentialService {
 
     // Module list, matching getCourseProgress: the authored definitions when
     // there are any, otherwise the module ids implied by existing quizzes.
-    const moduleDefinitions = (course.modules ?? []) as CourseModuleDefinition[];
-    let moduleIds: string[];
-    if (moduleDefinitions.length > 0) {
-      moduleIds = moduleDefinitions.map((m) => m.id);
-    } else {
-      const moduleRows = await db
-        .select({ moduleId: quizzes.moduleId })
-        .from(quizzes)
-        .where(eq(quizzes.courseId, courseId))
-        .groupBy(quizzes.moduleId);
-      moduleIds = moduleRows.map((r) => r.moduleId);
-    }
+    const moduleIds = await this.resolveCourseModuleIds(
+      db,
+      courseId,
+      course.modules,
+    );
 
     // One query answers both "is every module done" and "when did they
     // finish": the per-module completion set plus the latest submission time.

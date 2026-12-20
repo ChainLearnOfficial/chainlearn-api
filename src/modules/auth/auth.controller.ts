@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import type { FastifyRequest, FastifyReply } from "fastify";
+import { eq } from "drizzle-orm";
+import { db } from "../../config/database.js";
+import { users } from "../../database/schema.js";
+import { ForbiddenError, UnauthorizedError } from "../../utils/errors.js";
 import { authService } from "./auth.service.js";
 import {
   recordAuthFailure,
@@ -9,6 +13,7 @@ import {
   issueRefreshToken,
   rotateRefreshToken,
   revokeRefreshToken,
+  revokeRefreshFamily,
 } from "./refresh-token.service.js";
 import { revokeToken } from "../../middleware/auth.js";
 import type { AuthenticatedRequest } from "../../middleware/auth.js";
@@ -114,6 +119,20 @@ export class AuthController {
     const { refreshToken } = request.body;
 
     const { record, next } = await rotateRefreshToken(refreshToken);
+
+    const user = await db.query.users.findFirst({
+      where: eq(users.id, record.userId),
+    });
+
+    if (!user || user.deletedAt) {
+      await revokeRefreshFamily(record.familyId, "user-unavailable");
+      throw new UnauthorizedError("Account is no longer active");
+    }
+
+    if (user.bannedAt) {
+      await revokeRefreshFamily(record.familyId, "user-banned");
+      throw new ForbiddenError("Account is banned");
+    }
 
     const token = request.server.jwt.sign(
       {

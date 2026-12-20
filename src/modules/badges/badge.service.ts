@@ -9,10 +9,11 @@ import {
   credentials,
   users,
 } from "../../database/schema.js";
-import { NotFoundError } from "../../utils/errors.js";
+import { NotFoundError, ValidationError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { auditLog } from "../../audit/index.js";
 import { notificationService } from "../notifications/notification.service.js";
+import { computeConsecutiveStreak } from "../../utils/streak.js";
 import type {
   CreateBadgeBody,
   UpdateBadgeBody,
@@ -43,6 +44,11 @@ export class BadgeService {
    * Create a new badge definition (admin only, #380).
    */
   async createBadge(data: CreateBadgeBody, actorId: string): Promise<BadgeDefinition> {
+    if (data.criteria.action !== undefined) {
+      throw new ValidationError({
+        "criteria.action": ["Unsupported badge criteria field: action"],
+      });
+    }
     const [badge] = await db
       .insert(badges)
       .values({
@@ -104,6 +110,11 @@ export class BadgeService {
     data: UpdateBadgeBody,
     actorId: string,
   ): Promise<BadgeDefinition> {
+    if (data.criteria?.action !== undefined) {
+      throw new ValidationError({
+        "criteria.action": ["Unsupported badge criteria field: action"],
+      });
+    }
     const updateValues: Partial<typeof badges.$inferInsert> = {
       updatedAt: new Date(),
     };
@@ -214,8 +225,6 @@ export class BadgeService {
     const completedCourseCount = completedCourseRow?.value ?? 0;
     const quizCompletionCount = quizRow?.value ?? 0;
     const credentialCount = credentialRow?.value ?? 0;
-    const streakCount =
-      completedCourseCount > 0 || quizCompletionCount > 0 ? 1 : 0;
 
     // 3. Fetch all badge definitions
     const allBadges = await db.select().from(badges);
@@ -228,11 +237,19 @@ export class BadgeService {
       .where(eq(userBadges.userId, userId));
     const earnedBadgeIds = new Set(earnedRows.map((r) => r.badgeId));
 
+    const hasUnearnedStreakBadge = allBadges.some(
+      (b) => !earnedBadgeIds.has(b.id) && b.type === "streak",
+    );
+    const streakCount = hasUnearnedStreakBadge
+      ? await this.getUserStreak(userId)
+      : 0;
+
     // 5. Evaluate unearned badges
     for (const badge of allBadges) {
       if (earnedBadgeIds.has(badge.id)) continue;
 
-      const progress = this.calculateProgress(
+      const progress = await this.evaluateBadgeProgress(
+        userId,
         badge,
         enrollmentCount,
         completedCourseCount,
@@ -349,8 +366,6 @@ export class BadgeService {
     const completedCourseCount = completedCourseRow?.value ?? 0;
     const quizCompletionCount = quizRow?.value ?? 0;
     const credentialCount = credentialRow?.value ?? 0;
-    const streakCount =
-      completedCourseCount > 0 || quizCompletionCount > 0 ? 1 : 0;
 
     const [allBadges, earnedRecords] = await Promise.all([
       db.select().from(badges).orderBy(asc(badges.createdAt)),
@@ -365,6 +380,13 @@ export class BadgeService {
     ]);
 
     const earnedMap = new Map(earnedRecords.map((r) => [r.badgeId, r]));
+
+    const hasUnearnedStreakBadge = allBadges.some(
+      (b) => !earnedMap.has(b.id) && b.type === "streak",
+    );
+    const streakCount = hasUnearnedStreakBadge
+      ? await this.getUserStreak(userId)
+      : 0;
 
     const earned: EarnedBadge[] = [];
     const unearned: UnearnedBadge[] = [];
@@ -386,7 +408,8 @@ export class BadgeService {
           },
         });
       } else {
-        const progress = this.calculateProgress(
+        const progress = await this.evaluateBadgeProgress(
+          userId,
           badge,
           enrollmentCount,
           completedCourseCount,
@@ -415,6 +438,127 @@ export class BadgeService {
     };
   }
 
+  private async getUserStreak(userId: string): Promise<number> {
+    const rows = await db
+      .select({
+        date: sql<string>`date_trunc('day', ${quizSubmissions.submittedAt})::date`,
+      })
+      .from(quizSubmissions)
+      .where(eq(quizSubmissions.userId, userId))
+      .groupBy(sql`date_trunc('day', ${quizSubmissions.submittedAt})`)
+      .orderBy(sql`date_trunc('day', ${quizSubmissions.submittedAt}) DESC`);
+
+    return computeConsecutiveStreak(rows.map((r) => r.date));
+  }
+
+  private async evaluateBadgeProgress(
+    userId: string,
+    badge: typeof badges.$inferSelect,
+    enrollmentCount: number,
+    completedCourseCount: number,
+    quizCompletionCount: number,
+    credentialCount: number,
+    streakCount: number,
+  ): Promise<BadgeProgress> {
+    const { courseId, minScore } = badge.criteria;
+    const hasFilter = courseId !== undefined || minScore !== undefined;
+
+    if (!hasFilter) {
+      return this.calculateProgress(
+        badge,
+        enrollmentCount,
+        completedCourseCount,
+        quizCompletionCount,
+        credentialCount,
+        streakCount,
+      );
+    }
+
+    let filteredCount = 0;
+    switch (badge.type) {
+      case "enrollment": {
+        const conditions = [eq(enrollments.userId, userId)];
+        if (courseId) conditions.push(eq(enrollments.courseId, courseId));
+        const [row] = await db
+          .select({ value: count() })
+          .from(enrollments)
+          .where(and(...conditions));
+        filteredCount = row?.value ?? 0;
+        break;
+      }
+      case "course_completion": {
+        const conditions = [
+          eq(enrollments.userId, userId),
+          isNotNull(enrollments.completedAt),
+        ];
+        if (courseId) conditions.push(eq(enrollments.courseId, courseId));
+        const [row] = await db
+          .select({ value: count() })
+          .from(enrollments)
+          .where(and(...conditions));
+        filteredCount = row?.value ?? 0;
+        break;
+      }
+      case "quiz_completion": {
+        const conditions = [
+          eq(quizSubmissions.userId, userId),
+          eq(quizSubmissions.superseded, false),
+        ];
+        if (minScore !== undefined) {
+          conditions.push(
+            sql`(${quizSubmissions.score} * 100.0 / NULLIF(${quizSubmissions.totalQuestions}, 0)) >= ${minScore}`,
+          );
+        }
+        if (courseId) {
+          const [row] = await db
+            .select({ value: count() })
+            .from(quizSubmissions)
+            .innerJoin(quizzes, eq(quizSubmissions.quizId, quizzes.id))
+            .where(and(...conditions, eq(quizzes.courseId, courseId)));
+          filteredCount = row?.value ?? 0;
+        } else {
+          const [row] = await db
+            .select({ value: count() })
+            .from(quizSubmissions)
+            .where(and(...conditions));
+          filteredCount = row?.value ?? 0;
+        }
+        break;
+      }
+      case "credential": {
+        const conditions = [
+          eq(credentials.userId, userId),
+          eq(credentials.revoked, false),
+        ];
+        if (courseId) conditions.push(eq(credentials.courseId, courseId));
+        const [row] = await db
+          .select({ value: count() })
+          .from(credentials)
+          .where(and(...conditions));
+        filteredCount = row?.value ?? 0;
+        break;
+      }
+      case "streak":
+        filteredCount = streakCount;
+        break;
+      default:
+        filteredCount = 0;
+    }
+
+    const target = this.resolveTarget(badge);
+    const percentage = Math.min(100, Math.round((filteredCount / target) * 100));
+    return { current: filteredCount, target, percentage };
+  }
+
+  private resolveTarget(badge: typeof badges.$inferSelect): number {
+    const rawTarget =
+      badge.type === "streak"
+        ? (badge.criteria.days ?? badge.criteria.count ?? badge.criteria.threshold ?? 1)
+        : (badge.criteria.count ?? badge.criteria.threshold ?? 1);
+    const target = Number(rawTarget);
+    return Number.isNaN(target) || target < 1 ? 1 : target;
+  }
+
   private calculateProgress(
     badge: typeof badges.$inferSelect,
     enrollmentCount: number,
@@ -424,8 +568,7 @@ export class BadgeService {
     streakCount: number,
   ): BadgeProgress {
     let current = 0;
-    let target = Number(badge.criteria.count ?? 1);
-    if (isNaN(target) || target < 1) target = 1;
+    const target = this.resolveTarget(badge);
 
     switch (badge.type) {
       case "enrollment":
@@ -442,8 +585,6 @@ export class BadgeService {
         break;
       case "streak":
         current = streakCount;
-        target = Number(badge.criteria.count ?? badge.criteria.days ?? 1);
-        if (isNaN(target) || target < 1) target = 1;
         break;
       default:
         current = 0;

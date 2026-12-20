@@ -461,7 +461,7 @@ export const enrollmentWaitlist = pgTable(
   },
   (table) => [
     uniqueIndex("idx_waitlist_user_course").on(table.userId, table.courseId),
-    index("idx_waitlist_course_position").on(table.courseId, table.position),
+    uniqueIndex("idx_waitlist_course_position").on(table.courseId, table.position),
   ]
 );
 
@@ -628,6 +628,7 @@ export interface BadgeCriteria {
   courseId?: string;
   action?: string;
   days?: number;
+  minScore?: number;
   [key: string]: unknown;
 }
 

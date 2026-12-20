@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq, and, lte, isNull, sql } from "drizzle-orm";
+import { eq, and, or, lte, isNull, sql } from "drizzle-orm";
 import { db } from "../config/database.js";
 import { webhooks, webhookAttempts } from "../database/schema.js";
 import { logger } from "../utils/logger.js";
@@ -150,6 +150,11 @@ export async function dispatchWebhook(
         statusCode: result.statusCode ?? null,
         errorMessage: result.error ?? null,
         succeededAt: result.success ? new Date() : null,
+        // Set the first retry time at insert so a crash before scheduleRetry
+        // cannot leave the attempt with nextRetryAt NULL and therefore stranded.
+        nextRetryAt: result.success
+          ? null
+          : new Date(Date.now() + getNextRetryDelay(0)),
       })
       .returning();
 
@@ -214,6 +219,10 @@ async function scheduleRetry(attemptId: string, webhookId: string): Promise<void
  */
 export async function processWebhookRetries(): Promise<void> {
   const now = new Date();
+  // Legacy orphan rows (nextRetryAt NULL from before insert-time scheduling)
+  // become eligible once they are older than one initial retry delay, so they
+  // get retried or moved to a terminal failedAt instead of staying in limbo.
+  const orphanCutoff = new Date(now.getTime() - INITIAL_RETRY_DELAY_MS);
 
   // Find all failed attempts whose retry time has passed
   const readyForRetry = await db
@@ -221,7 +230,13 @@ export async function processWebhookRetries(): Promise<void> {
     .from(webhookAttempts)
     .where(
       and(
-        lte(webhookAttempts.nextRetryAt, now),
+        or(
+          lte(webhookAttempts.nextRetryAt, now),
+          and(
+            isNull(webhookAttempts.nextRetryAt),
+            lte(webhookAttempts.createdAt, orphanCutoff)
+          )
+        ),
         isNull(webhookAttempts.succeededAt),
         isNull(webhookAttempts.failedAt)
       )

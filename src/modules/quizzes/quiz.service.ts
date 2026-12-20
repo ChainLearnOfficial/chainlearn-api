@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq, and, desc, sql, isNull } from "drizzle-orm";
+import { eq, and, desc, sql, isNull, inArray } from "drizzle-orm";
 import { db } from "../../config/database.js";
 import {
   quizzes,
@@ -469,7 +469,20 @@ export class QuizService {
    * module per calendar day.
    */
   async retryQuiz(userId: string, quizId: string): Promise<QuizWithQuestions> {
-    return withLock(`quiz-retry:${quizId}:${userId}`, async () => {
+    const [quizLookup] = await db
+      .select()
+      .from(quizzes)
+      .where(eq(quizzes.id, quizId));
+
+    if (!quizLookup) {
+      throw new NotFoundError("Quiz");
+    }
+
+    // Lock on user+module so concurrent retries across different quiz rows
+    // for the same module cannot both mint a live submission.
+    return withLock(
+      `quiz-retry:${userId}:${quizLookup.courseId}:${quizLookup.moduleId}`,
+      async () => {
       const [quiz] = await db
         .select()
         .from(quizzes)
@@ -508,6 +521,9 @@ export class QuizService {
       // validation existed (or whose module was since removed) must not be
       // regenerated into a fresh, rewardable attempt.
       await this.assertModuleBelongsToCourse(quiz.courseId, quiz.moduleId);
+      if (submission.superseded) {
+        throw new ConflictError("Quiz submission has already been superseded");
+      }
 
       await this.assertRetryAllowed(userId, quiz.courseId, quiz.moduleId);
 
@@ -518,28 +534,49 @@ export class QuizService {
         }),
       );
 
-      const [newQuiz] = await db
-        .insert(quizzes)
-        .values({
-          courseId: quiz.courseId,
-          moduleId: quiz.moduleId,
-          questions: generatedQuestions,
-          generatedFor: userId,
-        })
-        .returning();
+      const newQuiz = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(quizzes)
+          .values({
+            courseId: quiz.courseId,
+            moduleId: quiz.moduleId,
+            questions: generatedQuestions,
+            generatedFor: userId,
+          })
+          .returning();
 
-      if (!submission.superseded) {
-        await db
+        // Supersede every live submission for this user+module in the same
+        // transaction as the new quiz, so no path can leave two live rows.
+        await tx
           .update(quizSubmissions)
           .set({ superseded: true })
-          .where(eq(quizSubmissions.id, submission.id));
+          .where(
+            and(
+              eq(quizSubmissions.userId, userId),
+              eq(quizSubmissions.superseded, false),
+              inArray(
+                quizSubmissions.quizId,
+                tx
+                  .select({ id: quizzes.id })
+                  .from(quizzes)
+                  .where(
+                    and(
+                      eq(quizzes.courseId, quiz.courseId),
+                      eq(quizzes.moduleId, quiz.moduleId),
+                    ),
+                  ),
+              ),
+            ),
+          );
 
-        // #286: the module this quiz belongs to just went from completed
-        // back to incomplete (its only submission is now superseded) —
-        // invalidate the cached modules-with-completion view so callers
-        // don't see stale `completed: true` until the 60s TTL expires.
-        await cacheDel(cacheKey("user", "modules", userId, quiz.courseId));
-      }
+        return inserted;
+      });
+
+      // #286: the module this quiz belongs to just went from completed
+      // back to incomplete — invalidate the cached modules-with-completion
+      // view so callers don't see stale `completed: true` until the 60s TTL
+      // expires.
+      await cacheDel(cacheKey("user", "modules", userId, quiz.courseId));
 
       auditLog("quiz.retried", {
         userId,
@@ -564,7 +601,8 @@ export class QuizService {
         questions: this.toClientQuestions(generatedQuestions),
         createdAt: newQuiz.createdAt,
       };
-    });
+      },
+    );
   }
 
   /**

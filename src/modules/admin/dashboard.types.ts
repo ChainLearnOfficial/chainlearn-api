@@ -15,8 +15,8 @@ export interface AdminDashboardStats {
   newUsersThisWeek: number;
   newUsersThisMonth: number;
   totalEnrollments: number;
-  /** Percentage (0–100) of quiz submissions that have been graded
-   *  (score IS NOT NULL), rounded to 2dp. */
+  /** Percentage (0–100) of enrollments where the learner has completed
+   *  the course (completedAt IS NOT NULL), rounded to 2dp. */
   quizCompletionRate: number;
   totalCredentials: number;
   /** Sum of `quizSubmissions.rewardAmount` across all claimed rewards. */

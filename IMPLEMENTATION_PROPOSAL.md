@@ -139,7 +139,7 @@ Add a public profile endpoint that returns limited user information without requ
 
 #### 4. Caching
 
-- Cache response for 5 minutes using Redis
+- Cache response for 5 minutes(300s) using Redis
 - Cache key: `public-profile:${userId}`
 - Invalidate cache when user updates their profile
 

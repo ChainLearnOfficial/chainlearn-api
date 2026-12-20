@@ -48,6 +48,23 @@ import type { DeductCreditsDto } from './dto/deduct-credits.dto.js';
 
 const REWARD_AMOUNT = 10; // credits per passed quiz
 
+async function dispatchRewardWebhook(
+  event: "reward.claimed" | "reward.queued" | "reward.pending_confirmation",
+  data: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await dispatchWebhook({
+      id: crypto.randomUUID(),
+      event,
+      timestamp: new Date(),
+      data,
+    });
+  } catch (err) {
+    logger.error({ err, event }, "Failed to dispatch reward webhook");
+    // Don't fail the claim if webhook dispatch fails
+  }
+}
+
 export async function selectSubmissionForUpdate(
   tx: Parameters<typeof db.transaction>[0] extends (arg: infer T) => any ? T : never,
   submissionId: string,
@@ -250,6 +267,12 @@ export async function processRewardClaim(
           .where(eq(quizSubmissions.id, submissionId));
         await enqueueReward({ submissionId, userId });
         rewardClaimsTotal.inc({ status: "queued" });
+        await dispatchRewardWebhook("reward.queued", {
+          userId,
+          submissionId,
+          amount: REWARD_AMOUNT,
+          queued: true,
+        });
         return false;
       }
       logger.error(
@@ -263,6 +286,22 @@ export async function processRewardClaim(
       throw err;
     }
     await _applyRewardToDb(submissionId, userId, txHash);
+
+    if (txHash === "pending_indexer_confirmation") {
+      await dispatchRewardWebhook("reward.pending_confirmation", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+    } else {
+      await dispatchRewardWebhook("reward.claimed", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+    }
 
     return true;
   }).then(async (result) => {
@@ -379,6 +418,12 @@ export class RewardService {
             amount: REWARD_AMOUNT,
             queued: true,
           });
+          await dispatchRewardWebhook("reward.queued", {
+            userId,
+            submissionId,
+            amount: REWARD_AMOUNT,
+            queued: true,
+          });
           return {
             submissionId,
             amount: REWARD_AMOUNT,
@@ -407,6 +452,12 @@ export class RewardService {
           txHash,
           amount: REWARD_AMOUNT,
         });
+        await dispatchRewardWebhook("reward.pending_confirmation", {
+          userId,
+          submissionId,
+          txHash,
+          amount: REWARD_AMOUNT,
+        });
         logger.info(
           { userId, submissionId, txHash },
           "Reward claim pending indexer confirmation due to sequence error"
@@ -428,6 +479,12 @@ export class RewardService {
 
       rewardClaimsTotal.inc({ status: "success" });
       auditLog("reward.claimed", {
+        userId,
+        submissionId,
+        txHash,
+        amount: REWARD_AMOUNT,
+      });
+      await dispatchRewardWebhook("reward.claimed", {
         userId,
         submissionId,
         txHash,

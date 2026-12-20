@@ -8,7 +8,7 @@ This document outlines the implementation approach for fixing four medium-priori
 
 ### Issue #237: Lock TTL 30s too short for Stellar transactions
 
-**Problem**: Default lock TTL of 30 seconds in `src/utils/lock.ts` is insufficient for Stellar network transactions which can take 5-30 seconds during network congestion. With heartbeat at 15 seconds, transient Redis failures could cause lock expiration mid-transaction, risking duplicate transactions.
+**Problem**: Default lock TTL of 30 seconds in `src/utils/lock.ts` is insufficient for Stellar network transactions which can take 5-30 seconds during network congestion. With heartbeat at 15 seconds, transient Redis failures could cause lock expiration mid-transaction, risking duplicate txns.
 
 **Impact**: Potential duplicate Stellar transactions, race conditions, double-spending risks.
 

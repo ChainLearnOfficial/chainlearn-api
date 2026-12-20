@@ -22,6 +22,8 @@ services:
       - redisdata:/data
 
   app-test:
+    profiles:
+      - test
     build:
       context: .
       target: build-deps

@@ -227,4 +227,30 @@ describe("renderCompletionCertificate (#387)", () => {
     expect(structure).not.toContain("/OpenAction");
     expect(structure).not.toContain("/EmbeddedFile");
   });
+
+  it("formats completion date in the target timezone rather than UTC-slicing (#862)", async () => {
+    const { formatCertificateDate } = await import(
+      "../../../src/modules/credentials/credential.service.js"
+    );
+    // 2026-09-26T20:00:00Z is 2026-09-27 06:00 in UTC+10 (Australia/Brisbane)
+    const lateEveningLocal = new Date("2026-09-26T20:00:00.000Z");
+    expect(formatCertificateDate(lateEveningLocal, "Australia/Brisbane")).toBe(
+      "2026-09-27",
+    );
+    // Mid-day UTC still formats to the same calendar day
+    const middayUtc = new Date("2026-09-26T12:00:00.000Z");
+    expect(formatCertificateDate(middayUtc, "UTC")).toBe("2026-09-26");
+  });
+
+  it("uses the full completedAt timestamp for PDF CreationDate instead of midnight UTC (#862)", async () => {
+    const completedAt = new Date("2026-09-26T20:15:30.000Z");
+    const pdf = await renderCompletionCertificate({
+      ...baseData,
+      completedOn: "2026-09-27",
+      completedAt,
+    });
+    const structure = withoutStreams(pdf);
+    expect(structure).toContain("/CreationDate (D:20260926201530Z)");
+    expect(structure).not.toContain("/CreationDate (D:20260927000000Z)");
+  });
 });

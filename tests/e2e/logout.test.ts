@@ -20,9 +20,10 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   const stellarAddress = "GLOGOUTTEST0000000000000000000000000000000000000000000";
 
   let app: FastifyInstance;
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await db
         .insert(users)
@@ -31,12 +32,13 @@ describe("POST /api/v1/auth/logout (#284)", () => {
       app = await buildApp();
       await app.ready();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await app.close();
     await db.delete(users).where(eq(users.id, userId));
   });
@@ -50,7 +52,6 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   }
 
   test("valid token is accepted by an authenticated route before logout", async () => {
-    if (!infraAvailable) return;
     const token = signToken();
 
     const res = await app.inject({
@@ -63,7 +64,6 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   });
 
   test("logout returns 200 and a success envelope", async () => {
-    if (!infraAvailable) return;
     const token = signToken();
 
     const res = await app.inject({
@@ -79,13 +79,11 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   });
 
   test("logout rejects requests with no token (401, not blacklisted as a side effect)", async () => {
-    if (!infraAvailable) return;
     const res = await app.inject({ method: "POST", url: "/api/v1/auth/logout" });
     expect(res.statusCode).toBe(401);
   });
 
   test("a token used again after logout is rejected with 401 'Token has been revoked'", async () => {
-    if (!infraAvailable) return;
     const token = signToken();
 
     const logoutRes = await app.inject({
@@ -107,7 +105,6 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   });
 
   test("blacklist entry TTL matches the token's remaining natural lifetime (~24h), not a fixed/short value", async () => {
-    if (!infraAvailable) return;
     const token = signToken();
     const decoded = app.jwt.decode<{ jti: string; exp: number }>(token);
 
@@ -125,7 +122,6 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   });
 
   test("two different tokens for the same user are revoked independently", async () => {
-    if (!infraAvailable) return;
     const tokenA = signToken();
     const tokenB = signToken();
 
@@ -153,7 +149,6 @@ describe("POST /api/v1/auth/logout (#284)", () => {
   });
 
   test("the blacklist check is a single Redis GET (< 1ms of work, no extra round-trips)", async () => {
-    if (!infraAvailable) return;
     const token = signToken();
     await app.inject({
       method: "POST",

@@ -13,9 +13,10 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
   const userBId = "c1c2d3e4-3333-4ef8-bb6d-6bb9bd380a30";
   const moduleId = "module-1";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
 
@@ -57,12 +58,13 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
         .values({ userId: userBId, courseId })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(enrollments).where(eq(enrollments.courseId, courseId));
     await db.delete(quizzes).where(eq(quizzes.courseId, courseId));
     await db.delete(courses).where(eq(courses.id, courseId));
@@ -71,8 +73,6 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
   });
 
   test("returns quizCount/averageScore only for users who submitted, null/0 for those who haven't", async () => {
-    if (!infraAvailable) return;
-
     const [quiz] = await db
       .insert(quizzes)
       .values({
@@ -113,8 +113,6 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
   });
 
   test("paginates and orders by enrolledAt descending (most recently enrolled first)", async () => {
-    if (!infraAvailable) return;
-
     const page1 = await courseService.getEnrolledUsers(courseId, {
       page: 1,
       limit: 1,
@@ -135,8 +133,6 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
   });
 
   test("caches the result for the given (courseId, page, limit) — a DB row added after the first call isn't reflected until the cache expires", async () => {
-    if (!infraAvailable) return;
-
     const first = await courseService.getEnrolledUsers(courseId, {
       page: 1,
       limit: 20,
@@ -168,8 +164,6 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
   });
 
   test("throws NotFoundError for a nonexistent course", async () => {
-    if (!infraAvailable) return;
-
     await expect(
       courseService.getEnrolledUsers(
         "00000000-0000-0000-0000-000000000000",

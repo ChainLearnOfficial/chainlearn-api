@@ -117,14 +117,16 @@ export class QuizService {
     // claimable reward) or consume a rate-limit slot.
     await this.assertModuleBelongsToCourse(data.courseId, data.moduleId);
 
-    await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
-
     // Serialize the check-and-insert so concurrent requests for the same
     // user+module cannot both miss the lookup and insert duplicate quizzes.
     const lockKey = `quiz-generate:${userId}:${data.courseId}:${data.moduleId}`;
     try {
       return await withLock(lockKey, async () => {
-        // Check for existing quiz for this user/module
+        // Check for existing quiz for this user/module before consuming
+        // rate-limit quota (#857), so cache-hit reads never burn credits.
+        // Order newest-first (#863) so after retryQuiz, generateQuiz
+        // deterministically returns the newly generated quiz rather than the
+        // pre-retry, already-submitted row.
         const existing = await db.query.quizzes.findFirst({
           where: and(
             eq(quizzes.courseId, data.courseId),
@@ -132,6 +134,7 @@ export class QuizService {
             eq(quizzes.generatedFor, userId),
             isNull(quizzes.archivedAt),
           ),
+          orderBy: [desc(quizzes.createdAt), desc(quizzes.id)],
         });
 
         if (existing) {
@@ -146,6 +149,8 @@ export class QuizService {
             createdAt: existing.createdAt,
           };
         }
+
+        await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
 
         const generatedQuestions = this.shuffleQuestions(
           await this.generateQuestions(userId, {
@@ -192,6 +197,7 @@ export class QuizService {
               eq(quizzes.generatedFor, userId),
               isNull(quizzes.archivedAt),
             ),
+            orderBy: [desc(quizzes.createdAt), desc(quizzes.id)],
           });
           if (existing) {
             const questions = existing.questions as StoredQuestion[];
@@ -445,12 +451,17 @@ export class QuizService {
 
       // Quiz submissions change totalQuizScore and rewardsClaimed in the user's
       // progress, and the submission itself appears in the activity timeline.
-      // Invalidate both caches so stale aggregates aren't served. Runs after
-      // the transaction commits but within the distributed lock, matching the
-      // pattern used by courseService.enroll().
+      // Invalidate both caches plus per-course progress/attempts/enrollment
+      // views so stale aggregates aren't served. Runs after the transaction
+      // commits but within the distributed lock, matching courseService.enroll().
       await Promise.allSettled([
         cacheDel(cacheKey("user", "progress", userId)),
         cacheInvalidatePattern(cacheKeyPattern("user", "activity", userId)),
+        this.invalidateUserCourseProgressCaches(
+          userId,
+          quiz.courseId,
+          quiz.moduleId,
+        ),
       ]);
 
       // Dispatch webhook events for quiz submission
@@ -624,11 +635,15 @@ export class QuizService {
         return inserted;
       });
 
-      // #286: the module this quiz belongs to just went from completed
+      // #286 / #854: the module this quiz belongs to just went from completed
       // back to incomplete — invalidate the cached modules-with-completion
-      // view so callers don't see stale `completed: true` until the 60s TTL
-      // expires.
-      await cacheDel(cacheKey("user", "modules", userId, quiz.courseId));
+      // and per-course progress/attempts/enrollment views so callers don't
+      // see stale state until the 30s-60s TTLs expire.
+      await this.invalidateUserCourseProgressCaches(
+        userId,
+        quiz.courseId,
+        quiz.moduleId,
+      );
 
       auditLog("quiz.retried", {
         userId,
@@ -1229,6 +1244,20 @@ export class QuizService {
    * (archiving via #416 in particular) changes which submissions count
    * toward both views and which quizzes are even eligible.
    */
+  private async invalidateUserCourseProgressCaches(
+    userId: string,
+    courseId: string,
+    moduleId: string,
+  ): Promise<void> {
+    await Promise.allSettled([
+      cacheDel(cacheKey("user", "modules", userId, courseId)),
+      cacheDel(cacheKey("user", "course-progress", userId, courseId)),
+      cacheDel(cacheKey("user", "enrollment-status", userId, courseId)),
+      cacheDel(cacheKey("user", "quiz-attempts", userId, courseId, moduleId)),
+      cacheDel(cacheKey("user", "me-course-progress", userId, courseId)),
+    ]);
+  }
+
   private async invalidateQuizCaches(courseId: string): Promise<void> {
     const invalidations = await Promise.allSettled([
       // Both the course-scoped and the all-courses aggregate.
@@ -1237,8 +1266,9 @@ export class QuizService {
       // admin editing/archiving questions changes what both would report.
       cacheInvalidatePattern(cacheKeyPattern("quizzes", "module-history")),
       cacheInvalidatePattern(cacheKeyPattern("quizzes", "analytics")),
-      // Enrollment status derives its module list from quizzes.
+      // Enrollment status and course progress derive their module lists from quizzes.
       cacheInvalidatePattern(cacheKeyPattern("user", "enrollment-status")),
+      cacheInvalidatePattern(cacheKeyPattern("user", "course-progress")),
       cacheDel(cacheKey("courses", "detail", courseId)),
       // #415/#417: module-history and per-quiz analytics aggregates.
       cacheInvalidatePattern(cacheKeyPattern("quizzes", "module-history")),

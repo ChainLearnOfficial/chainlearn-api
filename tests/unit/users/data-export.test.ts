@@ -18,9 +18,10 @@ describe("GDPR data export completeness (#807)", () => {
   const otherUserId = "f1a2d3e4-8888-4ef8-bb6d-6bb9bd380a61";
   const badgeId = "f1a2d3e4-9999-4b92-b60d-8848db490a62";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       await db
@@ -54,12 +55,13 @@ describe("GDPR data export completeness (#807)", () => {
         { userId: otherUserId, tokenId: "export-test-jti-808" },
       ]);
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     const ids = [userId, otherUserId];
     await db.delete(sessions).where(inArray(sessions.userId, ids));
     await db.delete(userBadges).where(inArray(userBadges.userId, ids));
@@ -69,8 +71,6 @@ describe("GDPR data export completeness (#807)", () => {
   });
 
   test("includes the user's notifications, badges and sessions only", async () => {
-    if (!infraAvailable) return;
-
     const data = await userService.exportUserData(userId);
 
     expect(data.notifications).toHaveLength(1);
@@ -85,8 +85,6 @@ describe("GDPR data export completeness (#807)", () => {
   });
 
   test("existing export categories are unchanged", async () => {
-    if (!infraAvailable) return;
-
     const data = await userService.exportUserData(userId);
     expect(data.exportVersion).toBe(1);
     expect(data.profile.id).toBe(userId);

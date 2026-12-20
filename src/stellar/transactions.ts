@@ -12,8 +12,10 @@ import { getRequestId } from "../utils/request-context.js";
 
 import { sequenceCache } from "./sequence-cache.js";
 import { withAccountLock } from "../utils/account-lock.js";
+import { withTimeout } from "../utils/resilience.js";
 
 const MAX_SEQ_RETRIES = 3;
+const SIMULATION_TIMEOUT_MS = 10_000;
 
 /**
  * Detects if an error is a bad sequence error from Stellar.
@@ -76,9 +78,13 @@ export async function invokeContract(
 
         // Simulate first to avoid submitting doomed txs (signing before
         // simulation is wasted — assembleTransaction produces a new tx that
-        // must be signed separately)
+        // must be signed separately). Bounded by SIMULATION_TIMEOUT_MS (#866)
+        // so the account lock cannot be held indefinitely.
         const soroban = getSorobanServer();
-        const simResult = await soroban.simulateTransaction(txForSim);
+        const simResult = await withTimeout(
+          soroban.simulateTransaction(txForSim),
+          SIMULATION_TIMEOUT_MS,
+        );
         if (StellarSdk.rpc.Api.isSimulationError(simResult)) {
           logger.error({ requestId, error: simResult.error }, "Simulation failed");
           throw new StellarClientError(`Simulation failed: ${simResult.error}`, "soroban", {

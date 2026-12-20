@@ -743,8 +743,18 @@ export interface QuizAttemptsResult {
 
 // ─── Admin: Reorder Modules (#374) ──────────────────────────────────────────
 
-export const reorderModulesSchema = z.object({
-  moduleIds: z.array(z.string().min(1).max(100)).min(1).max(100),
-});
+export const reorderModulesSchema = z
+  .object({
+    moduleIds: z.array(z.string().min(1).max(100)).min(1).max(100),
+  })
+  .superRefine((data, ctx) => {
+    if (new Set(data.moduleIds).size !== data.moduleIds.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["moduleIds"],
+        message: "Duplicate module IDs are not allowed",
+      });
+    }
+  });
 
 export type ReorderModulesBody = z.infer<typeof reorderModulesSchema>;

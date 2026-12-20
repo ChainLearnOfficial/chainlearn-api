@@ -53,6 +53,22 @@ import {
   cacheInvalidatePattern,
 } from "../../cache/index.js";
 
+export function formatCertificateDate(
+  date: Date,
+  timeZone: string =
+    process.env.CERTIFICATE_TIMEZONE ||
+    Intl.DateTimeFormat().resolvedOptions().timeZone ||
+    "UTC",
+): string {
+  // en-CA formats as YYYY-MM-DD in the specified timezone instead of UTC-slicing.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
 /** How long a rendered completion-certificate PDF (#387) is reused. Bounded
  *  rather than permanent so a fix to the certificate layout reaches users
  *  without needing a migration. */
@@ -449,6 +465,7 @@ export class CredentialService {
       courseDifficulty: details.courseDifficulty,
       courseId: details.courseId,
       completedOn: details.completedOn,
+      completedAt: details.completedAt,
       modulesCompleted: details.modulesCompleted,
       onChainVerificationUrl: details.onChainVerificationUrl,
     });
@@ -486,7 +503,7 @@ export class CredentialService {
   private async describeCompletionCertificate(
     userId: string,
     courseId: string,
-  ): Promise<Omit<CompletionCertificate, "pdf" | "cached">> {
+  ): Promise<Omit<CompletionCertificate, "pdf" | "cached"> & { completedAt: Date }> {
     const course = await db.query.courses.findFirst({
       where: eq(courses.id, courseId),
     });
@@ -584,7 +601,11 @@ export class CredentialService {
       courseId: course.id,
       courseTitle: course.title,
       courseDifficulty: course.difficulty,
-      completedOn: completedAt.toISOString().slice(0, 10),
+      completedOn: formatCertificateDate(
+        completedAt instanceof Date ? completedAt : new Date(completedAt),
+      ),
+      completedAt:
+        completedAt instanceof Date ? completedAt : new Date(completedAt),
       modulesCompleted: `${moduleIds.filter((id) => completedModuleIds.has(id)).length} of ${moduleIds.length}`,
       onChainVerificationUrl:
         credential && !credential.revoked

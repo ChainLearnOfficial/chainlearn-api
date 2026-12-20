@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
-import { withAccountLock } from "../../../src/utils/account-lock.js";
+import {
+  withAccountLock,
+  ACCOUNT_LOCK_TIMEOUT_MS,
+} from "../../../src/utils/account-lock.js";
+import { AppError } from "../../../src/utils/errors.js";
 
 describe("withAccountLock (#589)", () => {
   it("acquires the lock and resolves with the wrapped function's result", async () => {
@@ -64,7 +68,29 @@ describe("withAccountLock (#589)", () => {
     expect(order.indexOf("b-end")).toBeLessThan(order.indexOf("a-end"));
   });
 
-  it("times out when the lock cannot be acquired within the configured window", async () => {
+  it("allows a queued waiter to succeed when a slow holder finishes after 10s (#866)", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseHeld: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        releaseHeld = resolve;
+      });
+
+      const holder = withAccountLock("GSLOW", async () => held);
+      const waiter = withAccountLock("GSLOW", async () => "completed");
+
+      // Advance past the old 10s limit; holder finishes at 15s
+      await vi.advanceTimersByTimeAsync(15_000);
+      releaseHeld();
+
+      await holder;
+      await expect(waiter).resolves.toBe("completed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("times out with a typed 503 AppError when the lock cannot be acquired within ACCOUNT_LOCK_TIMEOUT_MS", async () => {
     vi.useFakeTimers();
     try {
       let releaseHeld: () => void = () => {};
@@ -78,9 +104,13 @@ describe("withAccountLock (#589)", () => {
       // the `expect(...).rejects` assertion below attaches its own handler.
       waiter.catch(() => {});
 
-      await vi.advanceTimersByTimeAsync(10_001);
+      await vi.advanceTimersByTimeAsync(ACCOUNT_LOCK_TIMEOUT_MS + 1);
 
-      await expect(waiter).rejects.toThrow();
+      await expect(waiter).rejects.toMatchObject({
+        statusCode: 503,
+        code: "ACCOUNT_LOCK_TIMEOUT",
+      });
+      await expect(waiter).rejects.toBeInstanceOf(AppError);
 
       releaseHeld();
       await holder;

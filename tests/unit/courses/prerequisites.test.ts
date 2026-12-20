@@ -26,9 +26,10 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   const prereqOneId = "d4444444-2222-4b92-b60d-8848db490a33";
   const prereqTwoId = "d4444444-2222-4b92-b60d-8848db490a44";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await db
         .insert(users)
@@ -65,12 +66,13 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
         ])
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(enrollments).where(eq(enrollments.userId, userId));
     await db
       .delete(courses)
@@ -79,7 +81,6 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("throws NotFoundError for a non-existent course", async () => {
-    if (!infraAvailable) return;
     await expect(
       courseService.getCoursePrerequisites(
         "00000000-0000-0000-0000-000000000000",
@@ -89,7 +90,6 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("returns an empty list when the course has no prerequisites", async () => {
-    if (!infraAvailable) return;
     const result = await courseService.getCoursePrerequisites(prereqOneId, userId);
     expect(result.prerequisites).toEqual([]);
     // No requirements to satisfy — nothing outstanding, so the gate is met.
@@ -97,7 +97,6 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("returns prerequisites in configured order with completed:false when not enrolled", async () => {
-    if (!infraAvailable) return;
     const result = await courseService.getCoursePrerequisites(courseId, userId);
 
     expect(result.prerequisites.map((p) => p.id)).toEqual([
@@ -109,14 +108,12 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("reports every entry as incomplete for an anonymous caller", async () => {
-    if (!infraAvailable) return;
     const result = await courseService.getCoursePrerequisites(courseId, null);
     expect(result.prerequisites.every((p) => p.completed === false)).toBe(true);
     expect(result.met).toBe(false);
   });
 
   test("marks a prerequisite completed once the user has a completed enrollment for it", async () => {
-    if (!infraAvailable) return;
     await db
       .insert(enrollments)
       .values({ userId, courseId: prereqOneId, completedAt: new Date() })
@@ -130,7 +127,6 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("an enrollment that isn't completed yet does not count as completed", async () => {
-    if (!infraAvailable) return;
     await db
       .insert(enrollments)
       .values({ userId, courseId: prereqOneId })
@@ -142,7 +138,6 @@ describe("GET /api/v1/courses/:id/prerequisites (#369)", () => {
   });
 
   test("met becomes true only once every prerequisite is completed", async () => {
-    if (!infraAvailable) return;
     await db
       .insert(enrollments)
       .values([

@@ -193,7 +193,9 @@ export const quizzes = pgTable(
       .references(() => courses.id, { onDelete: "cascade" }),
     moduleId: varchar("module_id", { length: 100 }).notNull(),
     questions: jsonb("questions").notNull(),
-    generatedFor: uuid("generated_for").references(() => users.id),
+    generatedFor: uuid("generated_for").references(() => users.id, {
+      onDelete: "cascade",
+    }),
     // Set by POST /admin/courses/:id/modules/:moduleId/quizzes/:quizId (#413).
     // Null means the quiz is live. Archived quizzes stay visible to admins
     // and are withheld from learners.

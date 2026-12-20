@@ -9,11 +9,11 @@ import dotenv from "dotenv";
 // anything in either file; this only fills in what's missing.
 dotenv.config({ path: process.env.NODE_ENV === "test" ? ".env.test" : ".env" });
 
-const envSchema = z.object({
+export const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "production", "test"])
     .default("development"),
-  PORT: z.coerce.number().default(3000),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default("0.0.0.0"),
 
   // Database
@@ -87,8 +87,8 @@ const envSchema = z.object({
   STELLAR_PROGRESS_TRACKER_CONTRACT_ID: z.string().optional(),
 
   // Rate limiting
-  RATE_LIMIT_MAX: z.coerce.number().default(100),
-  RATE_LIMIT_WINDOW_MS: z.coerce.number().default(60_000),
+  RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 
   // Max number of courses a user can be actively enrolled in at once (#306).
   // Completed enrollments (completedAt set) don't count toward this.
@@ -106,7 +106,7 @@ const envSchema = z.object({
 
   // AI service (chainlearn-ai) used for quiz generation
   AI_SERVICE_URL: z.string().url().default("http://localhost:8000"),
-  AI_TIMEOUT_MS: z.coerce.number().default(30_000),
+  AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

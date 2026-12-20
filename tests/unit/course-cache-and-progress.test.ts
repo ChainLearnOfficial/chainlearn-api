@@ -14,9 +14,10 @@ describe("Course cache, progress TTL, and placeholder fallback (#146, #148, #149
   const mockUserId = "a9b8c7d6-1111-4ef8-bb6d-6bb9bd380a11";
   const mockCourseId = "a9b8c7d6-2222-4b92-b60d-8848db490a22";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       vi.clearAllMocks();
@@ -43,12 +44,13 @@ describe("Course cache, progress TTL, and placeholder fallback (#146, #148, #149
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
     await db.delete(courses).where(eq(courses.id, mockCourseId));
     await db.delete(users).where(eq(users.id, mockUserId));
@@ -67,8 +69,6 @@ describe("Course cache, progress TTL, and placeholder fallback (#146, #148, #149
   });
 
   test("warming the course cache does not leave a second, differently-TTL'd write (#148)", async () => {
-    if (!infraAvailable) return;
-
     const key = cacheKey("courses", "list", "all", 1, 20);
     expect(await redis.get(key)).toBeNull();
 
@@ -86,8 +86,6 @@ describe("Course cache, progress TTL, and placeholder fallback (#146, #148, #149
   });
 
   test("enroll() invalidates the course list cache via the derived pattern (#150)", async () => {
-    if (!infraAvailable) return;
-
     await courseService.listCourses(null, { page: 1, limit: 20 });
     const listKey = cacheKey("courses", "list", "all", 1, 20);
     expect(await redis.get(listKey)).not.toBeNull();
@@ -98,8 +96,6 @@ describe("Course cache, progress TTL, and placeholder fallback (#146, #148, #149
   });
 
   test("getProgress caches for longer than the old 10s TTL (#149)", async () => {
-    if (!infraAvailable) return;
-
     await userService.getProgress(mockUserId);
     const key = cacheKey("user", "progress", mockUserId);
     const ttl = await redis.ttl(key);

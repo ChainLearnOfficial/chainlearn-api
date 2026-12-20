@@ -17,9 +17,10 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
   const moduleOneId = "batch-module-1";
   const moduleTwoId = "batch-module-2";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
 
@@ -44,12 +45,13 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
         .values({ userId, courseId })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizzes).where(eq(quizzes.courseId, courseId));
     await db.delete(enrollments).where(eq(enrollments.userId, userId));
     await db.delete(courses).where(eq(courses.id, courseId));
@@ -57,8 +59,6 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
   });
 
   test("generates a quiz for each requested module independently", async () => {
-    if (!infraAvailable) return;
-
     const results = await quizService.generateQuizBatch(userId, {
       courseId,
       moduleIds: [moduleOneId, moduleTwoId],
@@ -72,8 +72,6 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
   });
 
   test("a failure on one module doesn't block the rest of the batch", async () => {
-    if (!infraAvailable) return;
-
     // A user who isn't enrolled fails generateQuiz's enrollment check for
     // every module — each entry should report the failure independently
     // rather than the whole batch throwing.
@@ -104,8 +102,6 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
   });
 
   test("throwing generateQuiz directly still surfaces ForbiddenError (sanity check for the batch's error message)", async () => {
-    if (!infraAvailable) return;
-
     const notEnrolledUserId = "b8888888-4444-4b92-b60d-8848db490a44";
     await expect(
       quizService.generateQuiz(notEnrolledUserId, { courseId, moduleId: moduleOneId }),
@@ -113,8 +109,6 @@ describe("POST /api/v1/quizzes/generate-batch (#308)", () => {
   });
 
   test("reuses an existing quiz for a module rather than regenerating it", async () => {
-    if (!infraAvailable) return;
-
     const [existingQuiz] = await db
       .insert(quizzes)
       .values({

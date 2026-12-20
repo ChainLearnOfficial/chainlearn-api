@@ -20,9 +20,10 @@ describe("Quiz grading edge cases & cache warming (#143, #144, #145, #147)", () 
   const mockCourseId = "f1a2b3c4-2222-4b92-b60d-8848db490a22";
   const mockModuleId = "module-1";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       vi.clearAllMocks();
@@ -54,12 +55,13 @@ describe("Quiz grading edge cases & cache warming (#143, #144, #145, #147)", () 
         .values({ userId: mockUserId, courseId: mockCourseId })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizSubmissions).where(eq(quizSubmissions.userId, mockUserId));
     await db.delete(quizzes).where(eq(quizzes.courseId, mockCourseId));
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
@@ -72,8 +74,6 @@ describe("Quiz grading edge cases & cache warming (#143, #144, #145, #147)", () 
   });
 
   test("an answer with an unrecognized questionId is skipped and logged, not silently ignored (#144)", async () => {
-    if (!infraAvailable) return;
-
     const [quiz] = await db
       .insert(quizzes)
       .values({
@@ -104,8 +104,6 @@ describe("Quiz grading edge cases & cache warming (#143, #144, #145, #147)", () 
   });
 
   test("an out-of-range selectedIndex is treated as incorrect and logged, not accepted as valid (#145)", async () => {
-    if (!infraAvailable) return;
-
     const [quiz] = await db
       .insert(quizzes)
       .values({
@@ -145,8 +143,6 @@ describe("Quiz grading edge cases & cache warming (#143, #144, #145, #147)", () 
   });
 
   test("warmCourseCache warms every page, not just page 1 (#147)", async () => {
-    if (!infraAvailable) return;
-
     // Seed enough courses to require 2 pages at the warmer's page size (20).
     const extraCourseIds: string[] = [];
     for (let i = 0; i < 25; i++) {

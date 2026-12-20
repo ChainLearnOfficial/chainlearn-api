@@ -5,7 +5,7 @@ import { quizService } from "../../../src/modules/quizzes/quiz.service.js";
 import { MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR } from "../../../src/modules/quizzes/quiz.types.js";
 import { RateLimitError } from "../../../src/utils/errors.js";
 import { courses, enrollments, users, quizzes } from "../../../src/database/schema.js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 describe("Quiz generation rate limiting (#291)", () => {
   const mockUserId = "e1a2d3e4-1111-4ef8-bb6d-6bb9bd380a55";
@@ -14,9 +14,10 @@ describe("Quiz generation rate limiting (#291)", () => {
   const mockModuleId = "rate-limit-module-1";
   const otherModuleId = "rate-limit-module-2";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
 
@@ -62,22 +63,37 @@ describe("Quiz generation rate limiting (#291)", () => {
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizzes).where(eq(quizzes.courseId, mockCourseId));
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
     await db.delete(courses).where(eq(courses.id, mockCourseId));
     await db.delete(users).where(eq(users.id, mockUserId));
   });
 
-  test(`allows up to ${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR} generations per user per module per hour`, async () => {
-    if (!infraAvailable) return;
+  async function generateFreshQuiz(userId: string, moduleId: string) {
+    await db
+      .delete(quizzes)
+      .where(
+        and(
+          eq(quizzes.courseId, mockCourseId),
+          eq(quizzes.moduleId, moduleId),
+          eq(quizzes.generatedFor, userId),
+        ),
+      );
+    return quizService.generateQuiz(userId, {
+      courseId: mockCourseId,
+      moduleId,
+    });
+  }
 
-    for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
+  test("cache-hit reads of an existing quiz do not consume generation quota or trigger 429 (#857)", async () => {
+    for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR + 2; i++) {
       const quiz = await quizService.generateQuiz(mockUserId, {
         courseId: mockCourseId,
         moduleId: mockModuleId,
@@ -86,28 +102,24 @@ describe("Quiz generation rate limiting (#291)", () => {
     }
   });
 
-  test(`rejects the (${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR + 1})th generation with RateLimitError carrying a positive retryAfterSeconds`, async () => {
-    if (!infraAvailable) return;
-
+  test(`allows up to ${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR} generations per user per module per hour`, async () => {
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
-      await quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      });
+      const quiz = await generateFreshQuiz(mockUserId, mockModuleId);
+      expect(quiz.moduleId).toBe(mockModuleId);
+    }
+  });
+
+  test(`rejects the (${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR + 1})th generation with RateLimitError carrying a positive retryAfterSeconds`, async () => {
+    for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
+      await generateFreshQuiz(mockUserId, mockModuleId);
     }
 
-    await expect(
-      quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      }),
-    ).rejects.toThrow(RateLimitError);
+    await expect(generateFreshQuiz(mockUserId, mockModuleId)).rejects.toThrow(
+      RateLimitError,
+    );
 
     try {
-      await quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      });
+      await generateFreshQuiz(mockUserId, mockModuleId);
       expect.fail("expected RateLimitError to be thrown");
     } catch (err) {
       expect(err).toBeInstanceOf(RateLimitError);
@@ -119,8 +131,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test("rate limit is scoped per module — a different module for the same user is unaffected", async () => {
-    if (!infraAvailable) return;
-
     await db
       .insert(users)
       .values({
@@ -137,17 +147,11 @@ describe("Quiz generation rate limiting (#291)", () => {
       .onConflictDoNothing();
 
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
-      await quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      });
+      await generateFreshQuiz(mockUserId, mockModuleId);
     }
-    await expect(
-      quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      }),
-    ).rejects.toThrow(RateLimitError);
+    await expect(generateFreshQuiz(mockUserId, mockModuleId)).rejects.toThrow(
+      RateLimitError,
+    );
 
     // Same user, different module — pre-seed a quiz there too so this stays
     // on the existing-quiz short-circuit rather than calling the AI service.
@@ -175,8 +179,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test("rate limit is scoped per user — a different user for the same module is unaffected", async () => {
-    if (!infraAvailable) return;
-
     await db
       .insert(users)
       .values({
@@ -193,17 +195,11 @@ describe("Quiz generation rate limiting (#291)", () => {
       .onConflictDoNothing();
 
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
-      await quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      });
+      await generateFreshQuiz(mockUserId, mockModuleId);
     }
-    await expect(
-      quizService.generateQuiz(mockUserId, {
-        courseId: mockCourseId,
-        moduleId: mockModuleId,
-      }),
-    ).rejects.toThrow(RateLimitError);
+    await expect(generateFreshQuiz(mockUserId, mockModuleId)).rejects.toThrow(
+      RateLimitError,
+    );
 
     // Different user, same module + course, same pre-seeded quiz's module —
     // but generatedFor is scoped to mockUserId, so this user has no

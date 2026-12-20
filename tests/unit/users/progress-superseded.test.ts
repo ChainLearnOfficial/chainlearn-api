@@ -17,9 +17,10 @@ describe("getProgress excludes superseded submissions (#809)", () => {
   const oldQuizId = "f1a2d3e4-5555-4b92-b60d-8848db490a58";
   const retryQuizId = "f1a2d3e4-6666-4b92-b60d-8848db490a59";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       await db
@@ -66,12 +67,13 @@ describe("getProgress excludes superseded submissions (#809)", () => {
         },
       ]);
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizSubmissions).where(eq(quizSubmissions.userId, userId));
     await db.delete(quizzes).where(eq(quizzes.courseId, courseId));
     await db.delete(courses).where(eq(courses.id, courseId));
@@ -79,16 +81,12 @@ describe("getProgress excludes superseded submissions (#809)", () => {
   });
 
   test("a retried quiz counts once toward score and rewards", async () => {
-    if (!infraAvailable) return;
-
     const progress = await userService.getProgress(userId);
     expect(progress.totalQuizScore).toBe(90);
     expect(progress.rewardsClaimed).toBe(1);
   });
 
   test("submission count matches getLearningStats for the same data", async () => {
-    if (!infraAvailable) return;
-
     const stats = await userService.getLearningStats(userId);
     const progress = await userService.getProgress(userId);
     expect(stats.quizzesTaken).toBe(1);

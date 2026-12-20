@@ -49,7 +49,7 @@ async function upsertCourse(values: CourseInsert & { title: string }) {
 async function seed() {
   console.log("Seeding database...");
 
-  // Seed users
+  // Seed users (Alice is the initial admin account; Bob remains a regular learner)
   const alice = await upsertUser({
     stellarAddress: seedStellarAddress("alice"),
     displayName: "Alice Learner",
@@ -57,6 +57,7 @@ async function seed() {
     learningGoal: "Master Stellar smart contracts",
     pace: "fast",
     credits: 100,
+    isAdmin: true,
   });
 
   const bob = await upsertUser({

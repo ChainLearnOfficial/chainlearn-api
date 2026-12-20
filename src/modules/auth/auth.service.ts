@@ -4,7 +4,11 @@ import { redis } from "../../config/redis.js";
 import { db } from "../../config/database.js";
 import { users } from "../../database/schema.js";
 import { getNetworkPassphrase } from "../../config/stellar.js";
-import { RateLimitError, UnauthorizedError } from "../../utils/errors.js";
+import {
+  RateLimitError,
+  UnauthorizedError,
+  ValidationError,
+} from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { eq } from "drizzle-orm";
 import { auditLog } from "../../audit/index.js";
@@ -26,6 +30,12 @@ export class AuthService {
    * Stores the challenge transaction in Redis for later verification.
    */
   async createChallenge(stellarAddress: string): Promise<ChallengeResponse> {
+    if (!StellarSdk.StrKey.isValidEd25519PublicKey(stellarAddress)) {
+      throw new ValidationError({
+        stellarAddress: ["Invalid Stellar public key"],
+      });
+    }
+
     // #488: an address locked out from repeated verify failures can't even
     // draw a fresh challenge until the lockout expires — otherwise lockout
     // would only block the verify step, not the attempt itself.
@@ -107,6 +117,12 @@ export class AuthService {
     challengeId: string,
     signedChallenge: string
   ): Promise<AuthResponse> {
+    if (!StellarSdk.StrKey.isValidEd25519PublicKey(stellarAddress)) {
+      throw new ValidationError({
+        stellarAddress: ["Invalid Stellar public key"],
+      });
+    }
+
     const lockout = await checkAuthLockout(stellarAddress);
     if (lockout.lockedOut) {
       throw new RateLimitError(
@@ -237,7 +253,12 @@ export class AuthService {
     }
 
     // Verify the signature against the claimed public key
-    const publicKeyKeypair = StellarSdk.Keypair.fromPublicKey(stellarAddress);
+    let publicKeyKeypair: StellarSdk.Keypair;
+    try {
+      publicKeyKeypair = StellarSdk.Keypair.fromPublicKey(stellarAddress);
+    } catch {
+      throw new UnauthorizedError("Invalid Stellar public key");
+    }
     const signature = transaction.signatures[0];
     if (!signature) {
       throw new UnauthorizedError("No signature found in transaction");

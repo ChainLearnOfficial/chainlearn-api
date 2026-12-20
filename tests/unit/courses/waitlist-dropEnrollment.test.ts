@@ -12,6 +12,7 @@
  * notification to, so this asserts the audit-log record instead).
  */
 import { test, describe, expect, beforeEach, afterEach } from "vitest";
+import { randomUUID } from "node:crypto";
 import { courseService } from "../../../src/modules/courses/course.service.js";
 import { waitlistService } from "../../../src/modules/courses/waitlist.service.js";
 import { NotFoundError } from "../../../src/utils/errors.js";
@@ -24,10 +25,10 @@ import {
   enrollmentWaitlist,
   auditLogs,
 } from "../../../src/database/schema.js";
-import { eq, inArray, and, desc } from "drizzle-orm";
+import { eq, inArray, and, desc, sql } from "drizzle-orm";
 
 describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)", () => {
-  const courseId = "d9999999-2222-4b92-b60d-8848db490a22";
+  let courseId = "d9999999-2222-4b92-b60d-8848db490a22";
 
   const userAId = "d9999999-1111-4ef8-bb6d-6bb9bd380a01";
   const userBId = "d9999999-1111-4ef8-bb6d-6bb9bd380a02";
@@ -36,6 +37,7 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   let infraAvailable = true;
 
   beforeEach(async () => {
+    courseId = randomUUID();
     try {
       await redis.flushdb();
 
@@ -64,8 +66,6 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
 
   afterEach(async () => {
     if (!infraAvailable) return;
-    await db.delete(auditLogs).where(eq(auditLogs.event, "course.waitlist.notified"));
-    await db.delete(auditLogs).where(eq(auditLogs.event, "course.enrollment_dropped"));
     await db.delete(enrollmentWaitlist).where(eq(enrollmentWaitlist.courseId, courseId));
     await db.delete(enrollments).where(eq(enrollments.courseId, courseId));
     await db.delete(courses).where(eq(courses.id, courseId));
@@ -102,7 +102,12 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
     const [entry] = await db
       .select()
       .from(auditLogs)
-      .where(and(eq(auditLogs.event, "course.waitlist.notified")))
+      .where(
+        and(
+          eq(auditLogs.event, "course.waitlist.notified"),
+          sql`${auditLogs.fields}->>'courseId' = ${courseId}`,
+        ),
+      )
       .orderBy(desc(auditLogs.createdAt))
       .limit(1);
 
@@ -126,7 +131,12 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
     const notified = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.event, "course.waitlist.notified"));
+      .where(
+        and(
+          eq(auditLogs.event, "course.waitlist.notified"),
+          sql`${auditLogs.fields}->>'courseId' = ${courseId}`,
+        ),
+      );
     expect(notified).toHaveLength(0);
   });
 

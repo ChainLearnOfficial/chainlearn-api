@@ -47,18 +47,30 @@ export class AuditService {
         ? and(filterWhere, keysetCondition)
         : (filterWhere ?? keysetCondition);
 
-    // Fetch one extra row to know whether there's a next page without a
-    // second COUNT query on the hot path.
-    const [[totalResult], rows] = await Promise.all([
-      db.select({ value: count() }).from(auditLogs).where(filterWhere),
-      db
-        .select()
-        .from(auditLogs)
-        .where(rowsWhere)
-        .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
-        .limit(query.limit + 1)
-        .offset(cursor ? 0 : query.offset),
-    ]);
+    // Fetch limit + 1 rows to detect whether a next page exists without a
+    // COUNT(*) on cursor-paginated requests. Only offset / first-page requests
+    // run COUNT(*) so deep cursor scrolling stays O(1).
+    const rowsQuery = db
+      .select()
+      .from(auditLogs)
+      .where(rowsWhere)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(query.limit + 1)
+      .offset(cursor ? 0 : query.offset);
+
+    let rows: (typeof auditLogs.$inferSelect)[];
+    let total: number | undefined;
+
+    if (cursor) {
+      rows = await rowsQuery;
+    } else {
+      const [[totalResult], fetchedRows] = await Promise.all([
+        db.select({ value: count() }).from(auditLogs).where(filterWhere),
+        rowsQuery,
+      ]);
+      rows = fetchedRows;
+      total = totalResult?.value ?? 0;
+    }
 
     const hasMore = rows.length > query.limit;
     const page = hasMore ? rows.slice(0, query.limit) : rows;
@@ -71,7 +83,7 @@ export class AuditService {
         fields: row.fields,
         createdAt: row.createdAt,
       })),
-      total: totalResult?.value ?? 0,
+      ...(total !== undefined ? { total } : {}),
       nextCursor: hasMore && lastRow ? encodeCursor(lastRow) : null,
     };
   }

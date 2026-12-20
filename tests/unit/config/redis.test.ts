@@ -101,15 +101,27 @@ describe("config/redis.ts (#607)", () => {
       expect(options.retryStrategy(10)).toBe(2000);
     });
 
-    it("gives up (returns null) after more than 10 attempts", async () => {
+    it("keeps retrying indefinitely capped at 2000ms on transient outages", async () => {
       await loadRedisConfig();
 
       const options = RedisConstructorMock.mock.calls[0]![1] as {
         retryStrategy: (times: number) => number | null;
       };
 
-      expect(options.retryStrategy(10)).not.toBeNull();
-      expect(options.retryStrategy(11)).toBeNull();
+      expect(options.retryStrategy(10)).toBe(2000);
+      expect(options.retryStrategy(11)).toBe(2000);
+      expect(options.retryStrategy(50)).toBe(2000);
+    });
+
+    it("stops reconnecting (returns null) once closeRedis() is called", async () => {
+      const { closeRedis } = await loadRedisConfig();
+
+      const options = RedisConstructorMock.mock.calls[0]![1] as {
+        retryStrategy: (times: number) => number | null;
+      };
+
+      await closeRedis();
+      expect(options.retryStrategy(1)).toBeNull();
     });
   });
 

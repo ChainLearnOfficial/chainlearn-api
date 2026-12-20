@@ -4,6 +4,7 @@ import {
   varchar,
   text,
   integer,
+  bigserial,
   boolean,
   timestamp,
   jsonb,
@@ -601,6 +602,9 @@ export const auditLogs = pgTable(
     // learner-initiated events have no separate actor. Deliberately no FK to
     // users — an audit row must outlive whatever happens to the account.
     actorId: uuid("actor_id"),
+    sequenceNumber: bigserial("sequence_number", { mode: "number" }).notNull(),
+    prevHash: varchar("prev_hash", { length: 64 }),
+    rowHash: varchar("row_hash", { length: 64 }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -612,6 +616,7 @@ export const auditLogs = pgTable(
     index("idx_audit_logs_event").on(table.event),
     index("idx_audit_logs_created_at").on(table.createdAt),
     index("idx_audit_logs_actor_id_created_at").on(table.actorId, table.createdAt),
+    uniqueIndex("idx_audit_logs_sequence_number").on(table.sequenceNumber),
   ]
 );
 

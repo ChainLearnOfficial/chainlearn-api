@@ -20,7 +20,7 @@ export class AuditController {
       pagination: {
         limit: query.limit,
         offset: query.offset,
-        total: result.total,
+        ...(result.total !== undefined ? { total: result.total } : {}),
         nextCursor: result.nextCursor,
       },
     });

@@ -1,19 +1,23 @@
 import { z } from "zod";
+import { StrKey } from "@stellar/stellar-sdk";
 
 // ─── Request Schemas ────────────────────────────────────────────────────────
 
+export const stellarAddressSchema = z
+  .string()
+  .length(56, "Stellar address must be 56 characters")
+  .startsWith("G", "Stellar address must start with G")
+  .refine(
+    (addr) => StrKey.isValidEd25519PublicKey(addr),
+    "Invalid Stellar public key checksum",
+  );
+
 export const challengeSchema = z.object({
-  stellarAddress: z
-    .string()
-    .length(56, "Stellar address must be 56 characters")
-    .startsWith("G", "Stellar address must start with G"),
+  stellarAddress: stellarAddressSchema,
 });
 
 export const verifySchema = z.object({
-  stellarAddress: z
-    .string()
-    .length(56)
-    .startsWith("G"),
+  stellarAddress: stellarAddressSchema,
   challengeId: z.string().uuid("challengeId must be a valid UUID"),
   signedChallenge: z
     .string()

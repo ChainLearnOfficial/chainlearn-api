@@ -2,11 +2,17 @@ import Redis from "ioredis";
 import { config } from "./index.js";
 import { logger } from "../utils/logger.js";
 
+let isShuttingDown = false;
+
 export const redis = new Redis(config.REDIS_URL, {
   maxRetriesPerRequest: 3,
   retryStrategy(times) {
-    if (times > 10) return null;
-    return Math.min(times * 200, 2000);
+    if (isShuttingDown) {
+      return null;
+    }
+    const delay = Math.min(times * 200, 2000);
+    logger.warn({ attempt: times, delayMs: delay }, "Redis reconnecting");
+    return delay;
   },
 });
 
@@ -19,5 +25,6 @@ redis.on("connect", () => {
 });
 
 export async function closeRedis(): Promise<void> {
+  isShuttingDown = true;
   await redis.quit();
 }

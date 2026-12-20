@@ -27,7 +27,8 @@ export interface AuditLogEntry {
 
 export interface ListAuditLogsResult {
   logs: AuditLogEntry[];
-  total: number;
+  /** Total matching rows; omitted on cursor-paginated pages to avoid a full COUNT(*). */
+  total?: number;
   /** Present when there may be more results; pass back as `cursor` to
    *  fetch the next page (#482). */
   nextCursor: string | null;

@@ -66,8 +66,11 @@ export class AuthController {
         ip: request.ip,
         stellarAddress,
       }).catch(() => {});
+      await recordAuthFailure(request);
       throw err;
     }
+
+    await clearAuthFailures(request);
 
     // Generate JWT — jti enables per-token revocation via the Redis denylist.
     const token = request.server.jwt.sign(

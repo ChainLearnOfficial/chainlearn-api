@@ -25,6 +25,7 @@ import { generateQuizFromAI } from "./ai-client.js";
 import { sanitizeQuizFeedback } from "../../utils/sanitize.js";
 import { auditLog } from "../../audit/index.js";
 import { dispatchWebhook } from "../../services/webhook-dispatcher.js";
+import { badgeService } from "../badges/badge.service.js";
 import { quizSubmissionsTotal } from "../../metrics/index.js";
 import {
   cacheGet,
@@ -500,6 +501,10 @@ export class QuizService {
         // Don't fail the submission if webhook dispatch fails
       }
 
+      void badgeService.evaluateUserBadges(userId).catch((err) => {
+        logger.warn({ err, userId }, "Badge evaluation after quiz submission failed");
+      });
+
       return result;
     });
   }
@@ -533,6 +538,10 @@ export class QuizService {
 
       if (!quiz) {
         throw new NotFoundError("Quiz");
+      }
+
+      if (quiz.archivedAt) {
+        throw new ForbiddenError("This quiz has been archived");
       }
 
       const enrollment = await db.query.enrollments.findFirst({

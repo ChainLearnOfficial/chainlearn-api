@@ -177,6 +177,7 @@ export const enrollments = pgTable(
       table.userId,
       table.courseId
     ),
+    index("idx_enrollments_course_id").on(table.courseId),
   ]
 );
 

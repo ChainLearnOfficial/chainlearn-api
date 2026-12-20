@@ -33,6 +33,7 @@ import type {
 } from "./reward.types.js";
 import { PASSING_PERCENTAGE } from "../quizzes/quiz.types.js";
 import { auditLog } from "../../audit/index.js";
+import { badgeService } from "../badges/badge.service.js";
 import {
   stellarTxDurationSeconds,
   rewardClaimsTotal,
@@ -185,6 +186,10 @@ async function _applyRewardToDb(submissionId: string, userId: string, txHash: st
         .set({ credits: sql`${users.credits} + ${REWARD_AMOUNT}` })
         .where(eq(users.id, userId));
     }
+  });
+
+  void badgeService.evaluateUserBadges(userId).catch((err) => {
+    logger.warn({ err, userId }, "Badge evaluation after reward claim failed");
   });
 }
 

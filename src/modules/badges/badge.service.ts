@@ -242,8 +242,9 @@ export class BadgeService {
       );
 
       if (progress.current >= progress.target) {
+        let awardedRows: Array<{ id: string }>;
         try {
-          await db
+          awardedRows = await db
             .insert(userBadges)
             .values({
               userId,
@@ -255,32 +256,44 @@ export class BadgeService {
                 percentage: 100,
               },
             })
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning({ id: userBadges.id });
+        } catch (err) {
+          logger.warn(
+            { err, userId, badgeId: badge.id },
+            "Failed to award badge",
+          );
+          continue;
+        }
 
-          // Trigger in-app notification (#379)
+        // A no-op insert means another evaluation already awarded this badge.
+        if (awardedRows.length === 0) continue;
+
+        // Notification failure must not make the persisted award look failed.
+        try {
           await notificationService.create({
             userId,
             type: "badge_earned",
             title: `Badge Unlocked: ${badge.name}`,
             message: `Congratulations! You've unlocked the "${badge.name}" badge: ${badge.description}`,
           });
-
-          await auditLog("badge.awarded", {
-            userId,
-            badgeId: badge.id,
-            badgeName: badge.name,
-          });
-
-          logger.info(
-            { userId, badgeId: badge.id, badgeName: badge.name },
-            "Badge awarded to user",
-          );
         } catch (err) {
-          logger.warn(
+          logger.error(
             { err, userId, badgeId: badge.id },
-            "Failed to award badge or dispatch notification",
+            "Failed to dispatch badge notification",
           );
         }
+
+        await auditLog("badge.awarded", {
+          userId,
+          badgeId: badge.id,
+          badgeName: badge.name,
+        });
+
+        logger.info(
+          { userId, badgeId: badge.id, badgeName: badge.name },
+          "Badge awarded to user",
+        );
       }
     }
   }

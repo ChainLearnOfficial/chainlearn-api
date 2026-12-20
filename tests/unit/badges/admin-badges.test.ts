@@ -27,6 +27,7 @@ import { auditLog } from "../../../src/audit/index.js";
 import { badgeService } from "../../../src/modules/badges/badge.service.js";
 
 const mockDb = vi.mocked(db);
+const ADMIN_ID = "00000000-0000-0000-0000-0000000000ad";
 
 function selectChain(result: unknown[]) {
   const chain: any = {};
@@ -67,12 +68,13 @@ describe("BadgeService — Admin Badges Management (#380)", () => {
       iconUrl: "https://example.com/icons/first-step.png",
       type: "enrollment",
       criteria: { count: 1 },
-    });
+    }, ADMIN_ID);
 
     expect(result.id).toBe("b1-uuid");
     expect(result.name).toBe("First Step");
     expect(result.type).toBe("enrollment");
     expect(auditLog).toHaveBeenCalledWith("badge.created", {
+      actorId: ADMIN_ID,
       badgeId: "b1-uuid",
       badgeType: "enrollment",
       badgeName: "First Step",
@@ -159,10 +161,11 @@ describe("BadgeService — Admin Badges Management (#380)", () => {
     const result = await badgeService.updateBadge("b1", {
       name: "Quiz Master",
       criteria: { count: 15 },
-    });
+    }, ADMIN_ID);
 
     expect(result.name).toBe("Quiz Master");
     expect(auditLog).toHaveBeenCalledWith("badge.updated", {
+      actorId: ADMIN_ID,
       badgeId: "b1",
       badgeType: "quiz_completion",
       badgeName: "Quiz Master",
@@ -181,9 +184,10 @@ describe("BadgeService — Admin Badges Management (#380)", () => {
       }),
     } as any);
 
-    await badgeService.deleteBadge("b1");
+    await badgeService.deleteBadge("b1", ADMIN_ID);
 
     expect(auditLog).toHaveBeenCalledWith("badge.deleted", {
+      actorId: ADMIN_ID,
       badgeId: "b1",
       badgeName: "Quiz Master",
     });

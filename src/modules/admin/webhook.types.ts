@@ -101,6 +101,17 @@ export interface WebhookResponse {
   updatedAt: Date;
 }
 
+/**
+ * Response for POST /admin/webhooks only (#803). Carries the generated HMAC
+ * signing secret, which is returned exactly once — here, at creation time.
+ * The secret cannot be fetched again afterwards: get/list responses use
+ * WebhookResponse, which never includes it. Store it when the webhook is
+ * created; if it is lost, call rotate-secret to issue a new one.
+ */
+export interface CreatedWebhookResponse extends WebhookResponse {
+  secret: string;
+}
+
 export interface WebhookAttemptResponse {
   id: string;
   webhookId: string;

@@ -50,7 +50,7 @@ docker compose up -d
 npm run db:generate
 npm run db:migrate
 
-# Seed sample data
+# Seed sample data (creates Alice as an admin user and Bob as a regular learner)
 npm run db:seed
 
 # Start development server

@@ -437,6 +437,42 @@ export class CourseService {
   }
 
   /**
+   * Resolves a course for user-scoped reads. Missing courses always 404;
+   * inactive/archived courses remain accessible to enrolled learners (#853)
+   * while still 404ing for non-enrolled callers.
+   */
+  private async resolveAccessibleCourse(
+    userId: string,
+    courseId: string,
+  ): Promise<{
+    course: typeof courses.$inferSelect;
+    enrollment: typeof enrollments.$inferSelect | undefined;
+  }> {
+    const course = await db.query.courses.findFirst({
+      where: eq(courses.id, courseId),
+    });
+
+    if (!course) {
+      throw new NotFoundError("Course");
+    }
+
+    if (!course.isActive) {
+      const enrollment = await db.query.enrollments.findFirst({
+        where: and(
+          eq(enrollments.userId, userId),
+          eq(enrollments.courseId, courseId),
+        ),
+      });
+      if (!enrollment) {
+        throw new NotFoundError("Course");
+      }
+      return { course, enrollment };
+    }
+
+    return { course, enrollment: undefined };
+  }
+
+  /**
    * List a course's modules in their original order, annotated with
    * whether the requesting user has completed each one (#286). Restricted
    * to users enrolled in the course. "Completed" means the user has a
@@ -456,20 +492,17 @@ export class CourseService {
     // enroll() and getCourseDetail() — so a bad/non-existent course ID
     // reliably 404s rather than 403ing (which would otherwise happen for
     // a non-enrolled caller regardless of whether the course exists).
-    const course = await db.query.courses.findFirst({
-      where: eq(courses.id, courseId),
-    });
+    const { course, enrollment: preloadedEnrollment } =
+      await this.resolveAccessibleCourse(userId, courseId);
 
-    if (!course || !course.isActive) {
-      throw new NotFoundError("Course");
-    }
-
-    const enrollment = await db.query.enrollments.findFirst({
-      where: and(
-        eq(enrollments.userId, userId),
-        eq(enrollments.courseId, courseId),
-      ),
-    });
+    const enrollment =
+      preloadedEnrollment ??
+      (await db.query.enrollments.findFirst({
+        where: and(
+          eq(enrollments.userId, userId),
+          eq(enrollments.courseId, courseId),
+        ),
+      }));
 
     if (!enrollment) {
       throw new ForbiddenError("Must be enrolled in the course to view its modules");
@@ -1564,7 +1597,13 @@ export class CourseService {
       cacheInvalidatePattern(cacheKeyPattern("courses", "list")),
       cacheInvalidatePattern(cacheKeyPattern("courses", "popular")),
       cacheDel(cacheKey("courses", "stats")),
-      ...(courseId ? [cacheDel(cacheKey("courses", "detail", courseId))] : []),
+      ...(courseId
+        ? [
+            cacheDel(cacheKey("courses", "detail", courseId)),
+            cacheDel(cacheKey("courses", "syllabus", courseId)),
+            cacheInvalidatePattern(cacheKeyPattern("user", "modules")),
+          ]
+        : []),
     ]);
     const failed = invalidations.filter((r) => r.status === "rejected");
     if (failed.length > 0) {
@@ -2835,24 +2874,22 @@ export class CourseService {
     userId: string,
     courseId: string,
   ): Promise<EnrollmentStatus> {
-    const course = await db.query.courses.findFirst({
-      where: eq(courses.id, courseId),
-    });
-    if (!course || !course.isActive) {
-      throw new NotFoundError("Course");
-    }
+    const { course, enrollment: preloadedEnrollment } =
+      await this.resolveAccessibleCourse(userId, courseId);
 
     const namespace = "user";
     const ck = cacheKey(namespace, "enrollment-status", userId, courseId);
     const cached = await cacheGet<EnrollmentStatus>(namespace, ck);
     if (cached) return cached;
 
-    const enrollment = await db.query.enrollments.findFirst({
-      where: and(
-        eq(enrollments.userId, userId),
-        eq(enrollments.courseId, courseId),
-      ),
-    });
+    const enrollment =
+      preloadedEnrollment ??
+      (await db.query.enrollments.findFirst({
+        where: and(
+          eq(enrollments.userId, userId),
+          eq(enrollments.courseId, courseId),
+        ),
+      }));
 
     // Build the module list from the course's authored modules definition,
     // falling back to quiz-derived moduleId groups when no definitions exist.
@@ -2947,12 +2984,7 @@ export class CourseService {
     userId: string,
     courseId: string,
   ): Promise<CourseProgress> {
-    const course = await db.query.courses.findFirst({
-      where: eq(courses.id, courseId),
-    });
-    if (!course || !course.isActive) {
-      throw new NotFoundError("Course");
-    }
+    const { course } = await this.resolveAccessibleCourse(userId, courseId);
 
     const namespace = "user";
     const ck = cacheKey(namespace, "course-progress", userId, courseId);
@@ -3055,12 +3087,7 @@ export class CourseService {
     courseId: string,
     moduleId: string,
   ): Promise<QuizAttemptsResult> {
-    const course = await db.query.courses.findFirst({
-      where: eq(courses.id, courseId),
-    });
-    if (!course || !course.isActive) {
-      throw new NotFoundError("Course");
-    }
+    await this.resolveAccessibleCourse(userId, courseId);
 
     const namespace = "user";
     const ck = cacheKey(

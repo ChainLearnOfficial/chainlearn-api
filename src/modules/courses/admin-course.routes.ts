@@ -506,7 +506,7 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/:id/modules/:moduleId/quizzes",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring },
+      bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring,
       preHandler: [
         validate({
           params: adminQuizModuleParamsSchema,
@@ -588,7 +588,7 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/:id/modules/:moduleId/quizzes/:quizId",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring },
+      bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring,
       preHandler: [
         validate({ params: adminQuizParamsSchema, body: authoredQuizSchema }),
       ],
@@ -629,7 +629,7 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/:id/modules/:moduleId/quizzes/:quizId",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring },
+      bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring,
       preHandler: [
         validate({
           params: adminQuizParamsSchema,
@@ -697,7 +697,7 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/:id/modules/:moduleId/quizzes/:quizId/questions",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring },
+      bodyLimit: ROUTE_BODY_LIMITS.quizAuthoring,
       preHandler: [
         validate({
           params: adminQuizParamsSchema,

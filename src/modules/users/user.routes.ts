@@ -35,7 +35,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.put<{ Body: import("./user.types.js").UpdateProfileBody }>(
     "/me",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.profileUpdate },
+      bodyLimit: ROUTE_BODY_LIMITS.profileUpdate,
       preHandler: [validate({ body: updateProfileSchema })],
       schema: {
         description: "Update authenticated user profile",

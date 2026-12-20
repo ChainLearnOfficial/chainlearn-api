@@ -4,7 +4,7 @@ Stellar-based learning platform backend built with Fastify, TypeScript, and Driz
 
 ## Overview
 
-ChainLearn is a decentralized learning platform where users:
+ChainLearn is a decentralized learning platform that enables users to:
 - Authenticate using their Stellar wallet (SEP-10)
 - Enroll in courses and complete quizzes
 - Earn token rewards for passing quizzes (on-chain via Soroban)

@@ -178,7 +178,7 @@ async function _applyRewardToDb(submissionId: string, userId: string, txHash: st
     } else {
       await tx
         .update(quizSubmissions)
-        .set({ rewardClaimed: true, rewardPending: false, txHash, rewardAmount: REWARD_AMOUNT })
+        .set({ rewardClaimed: true, rewardPending: false, rewardFailed: false, txHash, rewardAmount: REWARD_AMOUNT })
         .where(eq(quizSubmissions.id, submissionId));
       await tx
         .update(users)
@@ -379,10 +379,11 @@ export class RewardService {
           throw new NotFoundError("User");
         }
 
-        // Mark as pending to prevent concurrent claims
+        // Mark as pending to prevent concurrent claims; clear rewardFailed so
+        // a retry after a prior failure does not violate chk_reward_mutex.
         await tx
           .update(quizSubmissions)
-          .set({ rewardPending: true })
+          .set({ rewardPending: true, rewardFailed: false })
           .where(eq(quizSubmissions.id, submissionId));
 
         return {

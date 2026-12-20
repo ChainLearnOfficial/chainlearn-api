@@ -62,7 +62,8 @@ export type AuditEvent =
   | "webhook.deleted"
   | "webhook.secret_rotated"
   | "rate_limit.exceeded"
-  | "cache.invalidated";
+  | "cache.invalidated"
+  | "auth.lockout_triggered";
 
 export interface AuditFields {
   userId?: string;
@@ -120,6 +121,8 @@ export interface AuditFields {
   after?: Record<string, unknown>;
   creditsBefore?: number;
   creditsAfter?: number;
+  method?: string;
+  stellarAddress?: string;
 }
 
 export async function auditLog(

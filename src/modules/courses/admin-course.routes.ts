@@ -8,6 +8,7 @@ import {
   adminQuizModuleParamsSchema,
   adminQuizParamsSchema,
   adminUpdateQuizSchema,
+  archiveModuleQuizSchema,
   authoredQuestionSchema,
   authoredQuizSchema,
 } from "../quizzes/quiz.types.js";
@@ -668,10 +669,10 @@ export async function adminCourseRoutes(app: FastifyInstance): Promise<void> {
     (request, reply) => quizController.updateModuleQuizDetails(request, reply),
   );
 
-  app.post<{ Params: { id: string; moduleId: string; quizId: string } }>(
+  app.post<{ Params: { id: string; moduleId: string; quizId: string }; Body: import("../quizzes/quiz.types.js").ArchiveModuleQuizBody }>(
     "/:id/modules/:moduleId/quizzes/:quizId/archive",
     {
-      preHandler: [validate({ params: adminQuizParamsSchema })],
+      preHandler: [validate({ params: adminQuizParamsSchema, body: archiveModuleQuizSchema })],
       schema: {
         description:
           "Archive a quiz without deleting it — archived quizzes are hidden from learner-facing lists but preserved for analytics, and the action is audit-logged (admin only, #416)",

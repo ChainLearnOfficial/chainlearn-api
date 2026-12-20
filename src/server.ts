@@ -2,7 +2,7 @@ import { initTracing, shutdownTracing } from "./tracing.js";
 
 import { createReadStream } from "node:fs";
 import { access } from "node:fs/promises";
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import jwt from "@fastify/jwt";
@@ -77,7 +77,7 @@ async function processRetryJob(job: RetryJob): Promise<boolean> {
   }
 }
 
-async function buildApp() {
+async function buildApp(): Promise<FastifyInstance> {
   initTracing();
 
   const app = Fastify({
@@ -211,7 +211,7 @@ async function buildApp() {
       } catch (err) {
         for (const prevSecret of previousSecrets) {
           try {
-            return originalVerify(token, { secret: prevSecret }, ...args.slice(1));
+            return originalVerify(token, { secret: prevSecret }, ...(args.slice(1) as []));
           } catch {
             // try next
           }

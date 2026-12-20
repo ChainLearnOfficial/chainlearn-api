@@ -36,7 +36,7 @@ export function registerRequestTimeout(app: FastifyInstance): void {
     }
 
     const timer = setTimeout(() => {
-      if (reply.sent) return;
+      if (reply.sent || reply.raw.headersSent) return;
 
       logger.warn(
         {
@@ -48,13 +48,18 @@ export function registerRequestTimeout(app: FastifyInstance): void {
         "Request timed out",
       );
 
-      reply.status(408).send({
-        success: false,
-        error: {
-          code: "REQUEST_TIMEOUT",
-          message: `Request exceeded ${timeoutMs}ms timeout`,
-        },
-      });
+      try {
+        reply.status(408).send({
+          success: false,
+          error: {
+            code: "REQUEST_TIMEOUT",
+            message: `Request exceeded ${timeoutMs}ms timeout`,
+          },
+        });
+      } catch (err) {
+        logger.error({ err }, "Failed to send 408 timeout reply");
+        reply.raw.destroy();
+      }
     }, timeoutMs);
     // Don't let a pending timeout keep the event loop (or graceful
     // shutdown) alive on its own.

@@ -1446,7 +1446,7 @@ export class CourseService {
           .select({
             userId: quizSubmissions.userId,
             quizCount: count(),
-            averageScore: sql<string | null>`AVG(${quizSubmissions.score})`,
+            averageScore: sql<string | null>`AVG(${quizSubmissions.score}::numeric / NULLIF(jsonb_array_length(${quizzes.questions}), 0) * 100)`,
           })
           .from(quizSubmissions)
           .innerJoin(quizzes, eq(quizSubmissions.quizId, quizzes.id))

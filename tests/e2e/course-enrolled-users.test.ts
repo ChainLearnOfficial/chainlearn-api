@@ -105,7 +105,7 @@ describe("CourseService.getEnrolledUsers (#340)", () => {
 
     expect(rowA).toBeDefined();
     expect(rowA?.quizCount).toBe(1);
-    expect(rowA?.averageScore).toBe(1);
+    expect(rowA?.averageScore).toBe(100);
 
     expect(rowB).toBeDefined();
     expect(rowB?.quizCount).toBe(0);

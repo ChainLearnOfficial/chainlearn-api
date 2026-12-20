@@ -20,6 +20,8 @@ export interface KeysetCursor {
   id: string;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Encode a row's (createdAt, id) into an opaque, URL-safe cursor string. */
 export function encodeCursor(row: KeysetCursor): string {
   const payload = JSON.stringify({ createdAt: row.createdAt.toISOString(), id: row.id });
@@ -38,7 +40,8 @@ export function decodeCursor(cursor: string): KeysetCursor | null {
       "createdAt" in decoded &&
       "id" in decoded &&
       typeof (decoded as { createdAt: unknown }).createdAt === "string" &&
-      typeof (decoded as { id: unknown }).id === "string"
+      typeof (decoded as { id: unknown }).id === "string" &&
+      UUID_PATTERN.test((decoded as { id: string }).id)
     ) {
       const createdAt = new Date((decoded as { createdAt: string }).createdAt);
       if (Number.isNaN(createdAt.getTime())) return null;

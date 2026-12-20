@@ -19,6 +19,18 @@ export const WEBHOOK_EVENT_TYPES = [
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+export type WebhookEventType =
+  | "enrollment.created"
+  | "quiz.submitted"
+  | "quiz.passed"
+  | "quiz.failed"
+  | "reward.claimed"
+  | "reward.queued"
+  | "reward.pending_confirmation"
+  | "credential.minted"
+  | "course.created"
+  | "course.updated"
+  | "course.deleted";
 
 export interface WebhookPayload {
   id: string; // Unique event ID for idempotency

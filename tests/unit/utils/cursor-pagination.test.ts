@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { encodeCursor, decodeCursor } from "../../../src/utils/cursor-pagination.js";
 
+const UUID_A = "b1c2d3e4-1111-4ef8-bb6d-6bb9bd380a11";
+const UUID_B = "b1c2d3e4-2222-4b92-b60d-8848db490a22";
+
 describe("cursor-pagination (#482)", () => {
   it("round-trips a (createdAt, id) pair through encode/decode", () => {
-    const row = { createdAt: new Date("2026-01-15T10:30:00.000Z"), id: "abc-123" };
+    const row = { createdAt: new Date("2026-01-15T10:30:00.000Z"), id: UUID_A };
     const cursor = encodeCursor(row);
     const decoded = decodeCursor(cursor);
 
@@ -13,7 +16,7 @@ describe("cursor-pagination (#482)", () => {
   });
 
   it("produces an opaque, URL-safe string", () => {
-    const cursor = encodeCursor({ createdAt: new Date(), id: "x" });
+    const cursor = encodeCursor({ createdAt: new Date(), id: UUID_A });
     expect(cursor).not.toMatch(/[+/=]/);
   });
 
@@ -29,7 +32,7 @@ describe("cursor-pagination (#482)", () => {
 
   it("returns null when createdAt isn't a valid date string", () => {
     const cursor = Buffer.from(
-      JSON.stringify({ createdAt: "not-a-date", id: "abc" }),
+      JSON.stringify({ createdAt: "not-a-date", id: UUID_A }),
       "utf8",
     ).toString("base64url");
     expect(decodeCursor(cursor)).toBeNull();
@@ -45,7 +48,7 @@ describe("cursor-pagination (#482)", () => {
 
   it("returns null when createdAt is present but not a string (#594)", () => {
     const cursor = Buffer.from(
-      JSON.stringify({ createdAt: 1700000000000, id: "abc" }),
+      JSON.stringify({ createdAt: 1700000000000, id: UUID_A }),
       "utf8",
     ).toString("base64url");
     expect(decodeCursor(cursor)).toBeNull();
@@ -63,32 +66,34 @@ describe("cursor-pagination (#482)", () => {
 
   it("still decodes successfully when the payload has extra unexpected fields (#594)", () => {
     const cursor = Buffer.from(
-      JSON.stringify({ createdAt: new Date("2026-01-15T10:30:00.000Z").toISOString(), id: "abc", extra: "ignored" }),
+      JSON.stringify({ createdAt: new Date("2026-01-15T10:30:00.000Z").toISOString(), id: UUID_A, extra: "ignored" }),
       "utf8",
     ).toString("base64url");
     const decoded = decodeCursor(cursor);
     expect(decoded).not.toBeNull();
-    expect(decoded!.id).toBe("abc");
+    expect(decoded!.id).toBe(UUID_A);
   });
 
-  it("round-trips an id containing special characters (#594)", () => {
-    const row = { createdAt: new Date("2026-01-15T10:30:00.000Z"), id: "id/with+special=chars&more" };
-    const decoded = decodeCursor(encodeCursor(row));
-    expect(decoded!.id).toBe(row.id);
+  it("returns null when id is not a UUID (#799)", () => {
+    const cursor = Buffer.from(
+      JSON.stringify({ createdAt: new Date("2026-01-15T10:30:00.000Z").toISOString(), id: "x" }),
+      "utf8",
+    ).toString("base64url");
+    expect(decodeCursor(cursor)).toBeNull();
   });
 
   it("round-trips distinct cursors for two rows sharing the same createdAt, differing only by id (#594)", () => {
     const createdAt = new Date("2026-01-15T10:30:00.000Z");
-    const cursorA = encodeCursor({ createdAt, id: "a" });
-    const cursorB = encodeCursor({ createdAt, id: "b" });
+    const cursorA = encodeCursor({ createdAt, id: UUID_A });
+    const cursorB = encodeCursor({ createdAt, id: UUID_B });
 
     expect(cursorA).not.toBe(cursorB);
-    expect(decodeCursor(cursorA)!.id).toBe("a");
-    expect(decodeCursor(cursorB)!.id).toBe("b");
+    expect(decodeCursor(cursorA)!.id).toBe(UUID_A);
+    expect(decodeCursor(cursorB)!.id).toBe(UUID_B);
   });
 
   it("round-trips a cursor at the Unix epoch boundary (#594)", () => {
-    const row = { createdAt: new Date(0), id: "epoch" };
+    const row = { createdAt: new Date(0), id: UUID_A };
     const decoded = decodeCursor(encodeCursor(row));
     expect(decoded!.createdAt.toISOString()).toBe(row.createdAt.toISOString());
   });

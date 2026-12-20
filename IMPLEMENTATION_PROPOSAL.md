@@ -13,7 +13,7 @@ This document outlines the implementation strategy for four new features in the 
 
 ### What
 
-Add an endpoint that generates quizzes for multiple modules in a single request.
+Add an endpoint that generates quizzes for multiple modules in one request.
 
 ### Implementation Plan
 

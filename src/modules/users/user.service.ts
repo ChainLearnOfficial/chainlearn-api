@@ -12,6 +12,9 @@ import {
   credentials,
   courses,
   quizzes,
+  notifications,
+  badges,
+  userBadges,
   type CourseModuleDefinition,
 } from "../../database/schema.js";
 import { config } from "../../config/index.js";
@@ -145,9 +148,11 @@ export class UserService {
     ] = await Promise.all([
       db.select({ value: count() }).from(enrollments).where(eq(enrollments.userId, userId)),
       db.select({ value: count() }).from(enrollments).where(sql`${enrollments.userId} = ${userId} AND ${enrollments.completedAt} IS NOT NULL`),
-      db.select({ total: sql<number>`COALESCE(SUM(${quizSubmissions.score}), 0)` }).from(quizSubmissions).where(eq(quizSubmissions.userId, userId)),
+      // #809: superseded (retried) submissions are excluded so a retried quiz
+      // counts once — matches getCourseProgress/getLearningStats/badges.
+      db.select({ total: sql<number>`COALESCE(SUM(${quizSubmissions.score}), 0)` }).from(quizSubmissions).where(and(eq(quizSubmissions.userId, userId), eq(quizSubmissions.superseded, false))),
       db.select({ value: count() }).from(credentials).where(eq(credentials.userId, userId)),
-      db.select({ value: count() }).from(quizSubmissions).where(sql`${quizSubmissions.userId} = ${userId} AND ${quizSubmissions.rewardClaimed} = true`)
+      db.select({ value: count() }).from(quizSubmissions).where(and(eq(quizSubmissions.userId, userId), eq(quizSubmissions.rewardClaimed, true), eq(quizSubmissions.superseded, false)))
     ]);
 
     const progress: UserProgress = {
@@ -782,6 +787,12 @@ export class UserService {
   }
 
   async deleteAccount(userId: string): Promise<void> {
+    // Read the avatar URL before the update nulls it (#810).
+    const existing = await db.query.users.findFirst({
+      where: eq(users.id, userId),
+      columns: { avatarUrl: true },
+    });
+
     const userSessions = await db
       .select()
       .from(sessions)
@@ -801,12 +812,26 @@ export class UserService {
         displayName: null,
         background: null,
         learningGoal: null,
+        // #810: the avatar is user-uploaded PII too.
+        avatarUrl: null,
       })
       .where(eq(users.id, userId))
       .returning();
 
     if (!deleted) {
       throw new NotFoundError("User");
+    }
+
+    // #810: remove the stored avatar file now that the URL is cleared. A
+    // failed unlink must not undo an otherwise-completed deletion, so it is
+    // logged rather than thrown.
+    try {
+      await this.deleteLocalAvatar(existing?.avatarUrl ?? null);
+    } catch (err) {
+      logger.warn(
+        { userId, err },
+        "Failed to remove avatar file during account deletion",
+      );
     }
 
     const invalidations = await Promise.allSettled([
@@ -840,7 +865,14 @@ export class UserService {
       throw new NotFoundError("User");
     }
 
-    const [enrollmentRows, submissionRows, credentialRows] = await Promise.all([
+    const [
+      enrollmentRows,
+      submissionRows,
+      credentialRows,
+      notificationRows,
+      badgeRows,
+      sessionRows,
+    ] = await Promise.all([
       db
         .select({
           courseId: enrollments.courseId,
@@ -878,6 +910,42 @@ export class UserService {
         .from(credentials)
         .innerJoin(courses, eq(credentials.courseId, courses.id))
         .where(eq(credentials.userId, userId)),
+      // #807: notifications, badge awards and sessions are personal data too.
+      db
+        .select({
+          id: notifications.id,
+          type: notifications.type,
+          title: notifications.title,
+          message: notifications.message,
+          read: notifications.read,
+          createdAt: notifications.createdAt,
+        })
+        .from(notifications)
+        .where(eq(notifications.userId, userId)),
+      db
+        .select({
+          badgeId: userBadges.badgeId,
+          badgeName: badges.name,
+          badgeDescription: badges.description,
+          earnedAt: userBadges.earnedAt,
+          progress: userBadges.progress,
+        })
+        .from(userBadges)
+        .innerJoin(badges, eq(userBadges.badgeId, badges.id))
+        .where(eq(userBadges.userId, userId)),
+      // tokenId (the JWT jti) is deliberately omitted: it's an auth secret
+      // identifier, not data about the user.
+      db
+        .select({
+          id: sessions.id,
+          deviceInfo: sessions.deviceInfo,
+          ipAddress: sessions.ipAddress,
+          lastActive: sessions.lastActive,
+          revokedAt: sessions.revokedAt,
+          createdAt: sessions.createdAt,
+        })
+        .from(sessions)
+        .where(eq(sessions.userId, userId)),
     ]);
 
     const rewardClaims = submissionRows
@@ -913,6 +981,9 @@ export class UserService {
       })),
       credentials: credentialRows,
       rewardClaims,
+      notifications: notificationRows,
+      badges: badgeRows,
+      sessions: sessionRows,
     };
 
     await auditLog("user.data_exported", { userId });

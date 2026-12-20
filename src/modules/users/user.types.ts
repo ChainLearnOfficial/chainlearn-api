@@ -122,6 +122,32 @@ export interface UserDataExport {
     txHash: string | null;
     claimedAt: Date;
   }[];
+  /** In-app notifications sent to the user (#807). */
+  notifications: {
+    id: string;
+    type: string;
+    title: string;
+    message: string;
+    read: boolean;
+    createdAt: Date;
+  }[];
+  /** Badges awarded to the user (#807). */
+  badges: {
+    badgeId: string;
+    badgeName: string;
+    badgeDescription: string;
+    earnedAt: Date;
+    progress: Record<string, unknown> | null;
+  }[];
+  /** Login sessions, active and revoked (#807). JWT ids are not exported. */
+  sessions: {
+    id: string;
+    deviceInfo: string | null;
+    ipAddress: string | null;
+    lastActive: Date;
+    revokedAt: Date | null;
+    createdAt: Date;
+  }[];
 }
 
 // ─── Learning Stats (#383) ──────────────────────────────────────────────────

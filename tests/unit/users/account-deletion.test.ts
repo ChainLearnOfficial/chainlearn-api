@@ -1,5 +1,8 @@
 import { test, describe, expect, beforeEach, afterEach } from "vitest";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { eq } from "drizzle-orm";
+import { config } from "../../../src/config/index.js";
 import { db } from "../../../src/config/database.js";
 import { redis } from "../../../src/config/redis.js";
 import { userService } from "../../../src/modules/users/user.service.js";
@@ -150,5 +153,39 @@ describe("Account deletion (#290)", () => {
     // Second call still finds the row (soft delete, row still exists) and
     // succeeds — deletedAt is simply overwritten with a newer timestamp.
     await expect(userService.deleteAccount(mockUserId)).resolves.toBeUndefined();
+  });
+
+  // #810: avatar URL and file must not survive account deletion.
+  test("nulls avatarUrl and removes the avatar file from disk", async () => {
+    if (!infraAvailable) return;
+
+    const filename = `${mockUserId}-deletion-test.png`;
+    const dir = path.resolve(config.AVATAR_UPLOAD_DIR);
+    const filePath = path.join(dir, filename);
+    await mkdir(dir, { recursive: true });
+    await writeFile(filePath, Buffer.from("fake-png"));
+    await db
+      .update(users)
+      .set({ avatarUrl: `/uploads/avatars/${filename}` })
+      .where(eq(users.id, mockUserId));
+
+    await userService.deleteAccount(mockUserId);
+
+    const [row] = await db.select().from(users).where(eq(users.id, mockUserId));
+    expect(row.avatarUrl).toBeNull();
+    await expect(access(filePath)).rejects.toThrow();
+  });
+
+  test("succeeds when the user has no avatar", async () => {
+    if (!infraAvailable) return;
+
+    await db
+      .update(users)
+      .set({ avatarUrl: null })
+      .where(eq(users.id, mockUserId));
+
+    await expect(userService.deleteAccount(mockUserId)).resolves.toBeUndefined();
+    const [row] = await db.select().from(users).where(eq(users.id, mockUserId));
+    expect(row.avatarUrl).toBeNull();
   });
 });

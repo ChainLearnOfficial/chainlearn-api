@@ -8,7 +8,16 @@ import {
   deductCreditsSchema,
   listUsersSchema,
   userIdParamsSchema,
+  type UserIdParams,
 } from "./admin.types.js";
+
+/** Fastify/OpenAPI params schema shared by every `/:id/...` route, so a
+ *  non-UUID id is rejected with 400 before it reaches Postgres (#811). */
+const userIdParamsJsonSchema = {
+  type: "object",
+  required: ["id"],
+  properties: { id: { type: "string", format: "uuid" } },
+};
 
 const banUserSchema = z.object({
   reason: z.string().min(1).max(500),
@@ -41,14 +50,16 @@ export async function adminUsersRoutes(app: FastifyInstance): Promise<void> {
     (request, reply) => adminUsersController.list(request, reply),
   );
 
-  app.post<{ Params: { id: string }; Body: z.infer<typeof banUserSchema> }>(
+  app.post<{ Params: UserIdParams; Body: z.infer<typeof banUserSchema> }>(
     "/:id/ban",
     {
-      preHandler: [validate({ body: banUserSchema })],
+      preHandler: [validate({ params: userIdParamsSchema, body: banUserSchema })],
       schema: {
-        description: "Ban a user and invalidate sessions (admin only)",
+        description:
+          "Ban a user and invalidate sessions (admin only). Admins cannot ban themselves or the last remaining other admin; banning an already-banned user returns 409 and preserves the original ban (#811)",
         tags: ["admin", "users"],
         security: [{ bearerAuth: [] }],
+        params: userIdParamsJsonSchema,
         body: {
           type: "object",
           properties: {
@@ -61,13 +72,30 @@ export async function adminUsersRoutes(app: FastifyInstance): Promise<void> {
     (request, reply) => adminUsersController.ban(request, reply),
   );
 
-  app.get<{ Params: { id: string } }>(
+  app.post<{ Params: UserIdParams }>(
+    "/:id/unban",
+    {
+      preHandler: [validate({ params: userIdParamsSchema })],
+      schema: {
+        description:
+          "Lift a ban so the user can authenticate again (admin only). Returns 409 if the user is not banned (#811)",
+        tags: ["admin", "users"],
+        security: [{ bearerAuth: [] }],
+        params: userIdParamsJsonSchema,
+      } as FastifySchema,
+    },
+    (request, reply) => adminUsersController.unban(request, reply),
+  );
+
+  app.get<{ Params: UserIdParams }>(
     "/:id/activity",
     {
+      preHandler: [validate({ params: userIdParamsSchema })],
       schema: {
         description: "Get user activity feed (admin only)",
         tags: ["admin", "users"],
         security: [{ bearerAuth: [] }],
+        params: userIdParamsJsonSchema,
       } as FastifySchema,
     },
     (request, reply) => adminUsersController.getActivity(request, reply),

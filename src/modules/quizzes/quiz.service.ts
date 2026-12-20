@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq, and, desc, sql, isNull } from "drizzle-orm";
+import { eq, and, desc, sql, isNull, inArray } from "drizzle-orm";
 import { db } from "../../config/database.js";
 import {
   quizzes,
@@ -40,6 +40,8 @@ import {
   PASSING_PERCENTAGE,
   MAX_RETRIES_PER_MODULE_PER_DAY,
   MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR,
+  MIN_QUIZ_OPTIONS,
+  MAX_QUIZ_OPTIONS,
   type GenerateQuizBody,
   type GenerateQuizBatchBody,
   type SubmitQuizBody,
@@ -110,62 +112,102 @@ export class QuizService {
       throw new ForbiddenError("Must be enrolled in the course to take a quiz");
     }
 
+    // #804: reject modules that aren't part of the course before anything
+    // else runs, so a made-up moduleId can't mint a quiz (and with it a
+    // claimable reward) or consume a rate-limit slot.
+    await this.assertModuleBelongsToCourse(data.courseId, data.moduleId);
+
     await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
 
-    // Check for existing quiz for this user/module
-    const existing = await db.query.quizzes.findFirst({
-      where: and(
-        eq(quizzes.courseId, data.courseId),
-        eq(quizzes.moduleId, data.moduleId),
-        eq(quizzes.generatedFor, userId),
-        isNull(quizzes.archivedAt),
-      ),
-    });
+    // Serialize the check-and-insert so concurrent requests for the same
+    // user+module cannot both miss the lookup and insert duplicate quizzes.
+    const lockKey = `quiz-generate:${userId}:${data.courseId}:${data.moduleId}`;
+    try {
+      return await withLock(lockKey, async () => {
+        // Check for existing quiz for this user/module
+        const existing = await db.query.quizzes.findFirst({
+          where: and(
+            eq(quizzes.courseId, data.courseId),
+            eq(quizzes.moduleId, data.moduleId),
+            eq(quizzes.generatedFor, userId),
+            isNull(quizzes.archivedAt),
+          ),
+        });
 
-    if (existing) {
-      // Return existing quiz, strip correct answers
-      const questions = existing.questions as StoredQuestion[];
+        if (existing) {
+          // Return existing quiz, strip correct answers
+          const questions = existing.questions as StoredQuestion[];
 
-      return {
-        id: existing.id,
-        courseId: existing.courseId,
-        moduleId: existing.moduleId,
-        questions: this.toClientQuestions(questions),
-        createdAt: existing.createdAt,
-      };
+          return {
+            id: existing.id,
+            courseId: existing.courseId,
+            moduleId: existing.moduleId,
+            questions: this.toClientQuestions(questions),
+            createdAt: existing.createdAt,
+          };
+        }
+
+        const generatedQuestions = this.shuffleQuestions(
+          await this.generateQuestions(userId, {
+            courseId: data.courseId,
+            moduleId: data.moduleId,
+            difficulty: data.difficulty ?? "beginner",
+            numQuestions: data.numQuestions ?? 5,
+          }),
+        );
+
+        const [quiz] = await db
+          .insert(quizzes)
+          .values({
+            courseId: data.courseId,
+            moduleId: data.moduleId,
+            questions: generatedQuestions,
+            generatedFor: userId,
+          })
+          .returning();
+
+        logger.info(
+          { quizId: quiz.id, courseId: data.courseId, moduleId: data.moduleId },
+          "Quiz generated"
+        );
+
+        return {
+          id: quiz.id,
+          courseId: quiz.courseId,
+          moduleId: quiz.moduleId,
+          questions: this.toClientQuestions(generatedQuestions),
+          createdAt: quiz.createdAt,
+        };
+      });
+    } catch (err) {
+      // A concurrent request for the same user+module holds the lock. Wait
+      // briefly for it to insert the quiz, then return that row instead of
+      // inserting a duplicate or failing the request.
+      if (err instanceof ConflictError) {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const existing = await db.query.quizzes.findFirst({
+            where: and(
+              eq(quizzes.courseId, data.courseId),
+              eq(quizzes.moduleId, data.moduleId),
+              eq(quizzes.generatedFor, userId),
+              isNull(quizzes.archivedAt),
+            ),
+          });
+          if (existing) {
+            const questions = existing.questions as StoredQuestion[];
+            return {
+              id: existing.id,
+              courseId: existing.courseId,
+              moduleId: existing.moduleId,
+              questions: this.toClientQuestions(questions),
+              createdAt: existing.createdAt,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      throw err;
     }
-
-    const generatedQuestions = this.shuffleQuestions(
-      await this.generateQuestions(userId, {
-        courseId: data.courseId,
-        moduleId: data.moduleId,
-        difficulty: data.difficulty ?? "beginner",
-        numQuestions: data.numQuestions ?? 5,
-      }),
-    );
-
-    const [quiz] = await db
-      .insert(quizzes)
-      .values({
-        courseId: data.courseId,
-        moduleId: data.moduleId,
-        questions: generatedQuestions,
-        generatedFor: userId,
-      })
-      .returning();
-
-    logger.info(
-      { quizId: quiz.id, courseId: data.courseId, moduleId: data.moduleId },
-      "Quiz generated"
-    );
-
-    return {
-      id: quiz.id,
-      courseId: quiz.courseId,
-      moduleId: quiz.moduleId,
-      questions: this.toClientQuestions(generatedQuestions),
-      createdAt: quiz.createdAt,
-    };
   }
 
   /**
@@ -232,6 +274,10 @@ export class QuizService {
 
         if (quiz.archivedAt) {
           throw new ForbiddenError("This quiz has been archived");
+        }
+
+        if (quiz.generatedFor && quiz.generatedFor !== userId) {
+          throw new ForbiddenError("You can only submit your own generated quiz");
         }
 
         const enrollment = await tx.query.enrollments.findFirst({
@@ -352,6 +398,8 @@ export class QuizService {
             userId,
             answers: data.answers,
             score: correctCount,
+            questionCount: totalQuestions,
+            percentage,
             feedback: feedbackParts.join("\n"),
           })
           .returning();
@@ -469,7 +517,20 @@ export class QuizService {
    * module per calendar day.
    */
   async retryQuiz(userId: string, quizId: string): Promise<QuizWithQuestions> {
-    return withLock(`quiz-retry:${quizId}:${userId}`, async () => {
+    const [quizLookup] = await db
+      .select()
+      .from(quizzes)
+      .where(eq(quizzes.id, quizId));
+
+    if (!quizLookup) {
+      throw new NotFoundError("Quiz");
+    }
+
+    // Lock on user+module so concurrent retries across different quiz rows
+    // for the same module cannot both mint a live submission.
+    return withLock(
+      `quiz-retry:${userId}:${quizLookup.courseId}:${quizLookup.moduleId}`,
+      async () => {
       const [quiz] = await db
         .select()
         .from(quizzes)
@@ -508,6 +569,14 @@ export class QuizService {
         throw new ForbiddenError("Quiz must be submitted before it can be retried");
       }
 
+      // #804: same check as generateQuiz — a quiz created before module
+      // validation existed (or whose module was since removed) must not be
+      // regenerated into a fresh, rewardable attempt.
+      await this.assertModuleBelongsToCourse(quiz.courseId, quiz.moduleId);
+      if (submission.superseded) {
+        throw new ConflictError("Quiz submission has already been superseded");
+      }
+
       await this.assertRetryAllowed(userId, quiz.courseId, quiz.moduleId);
 
       const generatedQuestions = this.shuffleQuestions(
@@ -517,28 +586,49 @@ export class QuizService {
         }),
       );
 
-      const [newQuiz] = await db
-        .insert(quizzes)
-        .values({
-          courseId: quiz.courseId,
-          moduleId: quiz.moduleId,
-          questions: generatedQuestions,
-          generatedFor: userId,
-        })
-        .returning();
+      const newQuiz = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(quizzes)
+          .values({
+            courseId: quiz.courseId,
+            moduleId: quiz.moduleId,
+            questions: generatedQuestions,
+            generatedFor: userId,
+          })
+          .returning();
 
-      if (!submission.superseded) {
-        await db
+        // Supersede every live submission for this user+module in the same
+        // transaction as the new quiz, so no path can leave two live rows.
+        await tx
           .update(quizSubmissions)
           .set({ superseded: true })
-          .where(eq(quizSubmissions.id, submission.id));
+          .where(
+            and(
+              eq(quizSubmissions.userId, userId),
+              eq(quizSubmissions.superseded, false),
+              inArray(
+                quizSubmissions.quizId,
+                tx
+                  .select({ id: quizzes.id })
+                  .from(quizzes)
+                  .where(
+                    and(
+                      eq(quizzes.courseId, quiz.courseId),
+                      eq(quizzes.moduleId, quiz.moduleId),
+                    ),
+                  ),
+              ),
+            ),
+          );
 
-        // #286: the module this quiz belongs to just went from completed
-        // back to incomplete (its only submission is now superseded) —
-        // invalidate the cached modules-with-completion view so callers
-        // don't see stale `completed: true` until the 60s TTL expires.
-        await cacheDel(cacheKey("user", "modules", userId, quiz.courseId));
-      }
+        return inserted;
+      });
+
+      // #286: the module this quiz belongs to just went from completed
+      // back to incomplete — invalidate the cached modules-with-completion
+      // view so callers don't see stale `completed: true` until the 60s TTL
+      // expires.
+      await cacheDel(cacheKey("user", "modules", userId, quiz.courseId));
 
       auditLog("quiz.retried", {
         userId,
@@ -563,7 +653,8 @@ export class QuizService {
         questions: this.toClientQuestions(generatedQuestions),
         createdAt: newQuiz.createdAt,
       };
-    });
+      },
+    );
   }
 
   /**
@@ -680,22 +771,27 @@ export class QuizService {
         throw new Error("AI service returned non-array questions");
       }
 
-      const validQuestions = aiQuestions.filter((q) => {
-        const hasPrompt =
-          typeof q?.prompt === "string" && q.prompt.trim().length > 0;
-        const hasOptions = Array.isArray(q?.options) && q.options.length > 0;
-        const hasValidIndex =
-          typeof q?.correct_index === "number" &&
-          Number.isInteger(q.correct_index) &&
-          q.correct_index >= 0 &&
-          q.correct_index < (q.options?.length ?? 0);
+      const requestedQuestionCount = params.numQuestions ?? 5;
+      const validQuestions = aiQuestions
+        .filter((q) => {
+          const hasPrompt =
+            typeof q?.prompt === "string" && q.prompt.trim().length > 0;
+          const optionCount = Array.isArray(q?.options) ? q.options.length : 0;
+          const hasOptions =
+            optionCount >= MIN_QUIZ_OPTIONS && optionCount <= MAX_QUIZ_OPTIONS;
+          const hasValidIndex =
+            typeof q?.correct_index === "number" &&
+            Number.isInteger(q.correct_index) &&
+            q.correct_index >= 0 &&
+            q.correct_index < optionCount;
 
-        const isValid = hasPrompt && hasOptions && hasValidIndex;
-        if (!isValid) {
-          logger.warn({ question: q }, "Invalid AI-generated question skipped");
-        }
-        return isValid;
-      });
+          const isValid = hasPrompt && hasOptions && hasValidIndex;
+          if (!isValid) {
+            logger.warn({ question: q }, "Invalid AI-generated question skipped");
+          }
+          return isValid;
+        })
+        .slice(0, requestedQuestionCount);
 
       if (validQuestions.length === 0) {
         throw new Error("AI service returned no valid questions");
@@ -740,6 +836,8 @@ export class QuizService {
     const rows = await db
       .select({
         score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
         courseId: quizzes.courseId,
         questions: quizzes.questions,
       })
@@ -752,13 +850,10 @@ export class QuizService {
     const submissionsPerCourse: Record<string, number> = {};
 
     for (const row of rows) {
-      const totalQuestions = Array.isArray(row.questions)
-        ? row.questions.length
-        : 0;
-      const percentage =
-        totalQuestions > 0 && row.score != null
-          ? Math.round((row.score / totalQuestions) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        row,
+        Array.isArray(row.questions) ? row.questions.length : 0,
+      );
 
       percentageSum += percentage;
       if (percentage >= PASSING_PERCENTAGE) passCount++;
@@ -803,6 +898,8 @@ export class QuizService {
     const rows = await db
       .select({
         score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
         questions: quizzes.questions,
       })
       .from(quizSubmissions)
@@ -820,11 +917,10 @@ export class QuizService {
     const scoreDistribution: Record<string, number> = {};
 
     for (const row of rows) {
-      const totalQuestions = Array.isArray(row.questions) ? row.questions.length : 0;
-      const percentage =
-        totalQuestions > 0 && row.score != null
-          ? Math.round((row.score / totalQuestions) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        row,
+        Array.isArray(row.questions) ? row.questions.length : 0,
+      );
 
       percentageSum += percentage;
       if (percentage >= PASSING_PERCENTAGE) passCount++;
@@ -870,7 +966,12 @@ export class QuizService {
     if (cached) return cached;
 
     const submissions = await db
-      .select({ answers: quizSubmissions.answers, score: quizSubmissions.score })
+      .select({
+        answers: quizSubmissions.answers,
+        score: quizSubmissions.score,
+        percentage: quizSubmissions.percentage,
+        questionCount: quizSubmissions.questionCount,
+      })
       .from(quizSubmissions)
       .where(
         and(
@@ -892,10 +993,10 @@ export class QuizService {
     }
 
     for (const submission of submissions) {
-      const percentage =
-        totalQuestionsCount > 0 && submission.score != null
-          ? Math.round((submission.score / totalQuestionsCount) * 100)
-          : 0;
+      const percentage = this.submissionPercentage(
+        submission,
+        totalQuestionsCount,
+      );
       const bucket = scoreDistributionBucket(percentage);
       scoreDistribution[bucket] = (scoreDistribution[bucket] ?? 0) + 1;
 
@@ -1669,6 +1770,8 @@ export class QuizService {
         const rows = await db
           .select({
             score: quizSubmissions.score,
+            percentage: quizSubmissions.percentage,
+            questionCount: quizSubmissions.questionCount,
             questions: quizzes.questions,
             quizId: quizzes.id,
           })
@@ -1682,14 +1785,12 @@ export class QuizService {
             ),
           );
 
-        const percentages = rows.map((row) => {
-          const totalQuestions = Array.isArray(row.questions)
-            ? row.questions.length
-            : 0;
-          return totalQuestions > 0 && row.score != null
-            ? Math.round((row.score / totalQuestions) * 100)
-            : 0;
-        });
+        const percentages = rows.map((row) =>
+          this.submissionPercentage(
+            row,
+            Array.isArray(row.questions) ? row.questions.length : 0,
+          ),
+        );
 
         const quizIds = new Set(rows.map((row) => row.quizId));
         const passCount = percentages.filter(
@@ -1759,6 +1860,8 @@ export class QuizService {
         const submissions = await db
           .select({
             score: quizSubmissions.score,
+            percentage: quizSubmissions.percentage,
+            questionCount: quizSubmissions.questionCount,
             answers: quizSubmissions.answers,
             superseded: quizSubmissions.superseded,
           })
@@ -1774,9 +1877,7 @@ export class QuizService {
         const superseded = submissions.filter((s) => s.superseded);
 
         const percentages = current.map((row) =>
-          totalQuestions > 0 && row.score != null
-            ? Math.round((row.score / totalQuestions) * 100)
-            : 0,
+          this.submissionPercentage(row, totalQuestions),
         );
         const passCount = percentages.filter(
           (p) => p >= PASSING_PERCENTAGE,
@@ -1866,6 +1967,32 @@ export class QuizService {
       commonWrongAnswer,
       averageTimeSeconds: null,
     };
+  }
+
+  /**
+   * Percentage for a submission (#801): prefer the snapshot stored at grading
+   * time so editing a quiz's questions cannot rewrite historical scores.
+   * Falls back to the stored question count, then to the live count for
+   * legacy rows created before the snapshot existed.
+   */
+  private submissionPercentage(
+    row: {
+      score: number | null;
+      percentage?: number | null;
+      questionCount?: number | null;
+    },
+    fallbackQuestionCount = 0,
+  ): number {
+    if (row.percentage != null) {
+      return Math.max(0, Math.min(100, row.percentage));
+    }
+    const totalQuestions = row.questionCount ?? fallbackQuestionCount;
+    return totalQuestions > 0 && row.score != null
+      ? Math.max(
+          0,
+          Math.min(100, Math.round((row.score / totalQuestions) * 100)),
+        )
+      : 0;
   }
 
   /** Buckets a list of percentage scores (0-100) into

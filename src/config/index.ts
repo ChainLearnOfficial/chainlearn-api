@@ -195,7 +195,6 @@ function loadConfig(): Env {
       // defaulted to "development", which meant logger.ts's test-mode branch
       // never actually activated during a test run.
       return envSchema.parse({
-        DATABASE_URL: process.env.DATABASE_URL,
         REDIS_URL: process.env.REDIS_URL || "redis://localhost:6379",
         CORS_ORIGINS: process.env.CORS_ORIGINS,
         REQUEST_BODY_LIMIT_BYTES: process.env.REQUEST_BODY_LIMIT_BYTES,

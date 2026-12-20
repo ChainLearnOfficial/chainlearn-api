@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { webhookService } from "./webhook.service.js";
+import type { AuthenticatedRequest } from "../../middleware/auth.js";
 import type {
   CreateWebhookBody,
   UpdateWebhookBody,
@@ -9,13 +10,17 @@ import type {
 export class WebhookController {
   /**
    * POST /api/v1/admin/webhooks
-   * Create a new webhook
+   * Create a new webhook. The response carries the HMAC signing secret;
+   * this is the only time it is returned (#803).
    */
   async create(
     request: FastifyRequest<{ Body: CreateWebhookBody }>,
     reply: FastifyReply
   ): Promise<void> {
-    const webhook = await webhookService.createWebhook(request.body);
+    const webhook = await webhookService.createWebhook(
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
     reply.status(201).send({
       success: true,
       data: webhook,
@@ -64,7 +69,11 @@ export class WebhookController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    const webhook = await webhookService.updateWebhook(id, request.body);
+    const webhook = await webhookService.updateWebhook(
+      id,
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
     reply.send({
       success: true,
       data: webhook,
@@ -80,7 +89,7 @@ export class WebhookController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    await webhookService.deleteWebhook(id);
+    await webhookService.deleteWebhook(id, (request as AuthenticatedRequest).authUser.id);
     reply.send({
       success: true,
       data: { message: "Webhook deleted" },
@@ -96,7 +105,7 @@ export class WebhookController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    const result = await webhookService.rotateSecret(id);
+    const result = await webhookService.rotateSecret(id, (request as AuthenticatedRequest).authUser.id);
     reply.send({
       success: true,
       data: result,

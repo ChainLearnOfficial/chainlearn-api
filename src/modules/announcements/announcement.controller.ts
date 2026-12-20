@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { announcementService } from "./announcement.service.js";
+import type { AuthenticatedRequest } from "../../middleware/auth.js";
 import type {
   AnnouncementIdParams,
   CreateAnnouncementBody,
@@ -47,7 +48,10 @@ export class AnnouncementController {
     request: FastifyRequest<{ Body: CreateAnnouncementBody }>,
     reply: FastifyReply
   ): Promise<void> {
-    const announcement = await announcementService.create(request.body);
+    const announcement = await announcementService.create(
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
 
     reply.status(201).send({ success: true, data: announcement });
   }
@@ -61,7 +65,11 @@ export class AnnouncementController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    const announcement = await announcementService.update(id, request.body);
+    const announcement = await announcementService.update(
+      id,
+      request.body,
+      (request as AuthenticatedRequest).authUser.id,
+    );
 
     reply.send({ success: true, data: announcement });
   }
@@ -75,7 +83,7 @@ export class AnnouncementController {
     reply: FastifyReply
   ): Promise<void> {
     const { id } = request.params;
-    await announcementService.remove(id);
+    await announcementService.remove(id, (request as AuthenticatedRequest).authUser.id);
 
     reply.status(204).send();
   }

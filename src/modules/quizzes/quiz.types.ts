@@ -35,7 +35,9 @@ export const MAX_QUIZ_OPTIONS = 10;
 
 export const generateQuizSchema = z.object({
   courseId: z.string().uuid("Invalid course ID"),
-  moduleId: z.string().min(1, "Module ID is required"),
+  // quizzes.module_id is varchar(100); cap here so oversized input is a 400,
+  // not a raw 500 from Postgres, and can't bloat Redis rate-limit keys (#804).
+  moduleId: z.string().min(1, "Module ID is required").max(100),
   difficulty: z.enum(["beginner", "intermediate", "advanced"]).optional(),
   numQuestions: z.coerce.number().int().min(1).max(20).optional(),
 });
@@ -48,7 +50,7 @@ export const MAX_BATCH_GENERATE_MODULES = 10;
 export const generateQuizBatchSchema = z.object({
   courseId: z.string().uuid("Invalid course ID"),
   moduleIds: z
-    .array(z.string().min(1))
+    .array(z.string().min(1).max(100))
     .min(1, "At least one module ID is required")
     .max(MAX_BATCH_GENERATE_MODULES, `Too many modules (max ${MAX_BATCH_GENERATE_MODULES})`),
   difficulty: z.enum(["beginner", "intermediate", "advanced"]).optional(),
@@ -376,39 +378,6 @@ export type AdminQuizModuleParams = z.infer<typeof adminQuizModuleParamsSchema>;
 export type AdminQuizParams = z.infer<typeof adminQuizParamsSchema>;
 export type AdminQuizUpdateBody = z.infer<typeof adminUpdateQuizSchema>;
 export type QuizMetadata = Record<string, string | number | boolean | null>;
-
-/** Aggregate quiz performance for one module, across every quiz belonging to
- *  it (admin only, #415). Mirrors QuizStats' normalization: `score` is a raw
- *  correct-answer count, so each submission is normalized against its own
- *  quiz's question count before averaging. */
-export interface ModuleQuizHistory {
-  moduleId: string;
-  totalAttempts: number;
-  averageScore: number;
-  passRate: number;
-  /** Percentage-decile bucket (e.g. "70-79") -> submission count. */
-  scoreDistribution: Record<string, number>;
-}
-
-/** How often each wrong option was picked for one question (admin only,
- *  #417). Capped to the most-picked few so a question with many options
- *  doesn't dump every wrong index. */
-export interface QuizQuestionAnalytics {
-  questionId: string;
-  questionText: string;
-  totalAnswered: number;
-  correctCount: number;
-  correctRate: number;
-  commonWrongAnswers: Array<{ selectedIndex: number; count: number }>;
-}
-
-/** Question-by-question performance for a single quiz (admin only, #417). */
-export interface QuizAnalytics {
-  quizId: string;
-  totalAttempts: number;
-  scoreDistribution: Record<string, number>;
-  questions: QuizQuestionAnalytics[];
-}
 
 /** Result of DELETE on an admin quiz (#388). `submissionsDeleted` is
  *  reported explicitly because quiz_submissions rows cascade, and those

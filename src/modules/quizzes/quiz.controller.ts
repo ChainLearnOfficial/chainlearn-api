@@ -248,12 +248,13 @@ export class QuizController {
    * around the same archive path updateModuleQuizDetails already supports.
    */
   async archiveModuleQuiz(
-    request: FastifyRequest<{ Params: AdminQuizParams }>,
+    request: FastifyRequest<{ Params: AdminQuizParams; Body: ArchiveModuleQuizBody }>,
     reply: FastifyReply
   ): Promise<void> {
     const { id, moduleId, quizId } = request.params;
+    const { archived } = request.body;
     const quiz = await quizService.updateModuleQuizDetails(id, moduleId, quizId, {
-      archived: true,
+      archived,
     });
 
     reply.send({ success: true, data: quiz });

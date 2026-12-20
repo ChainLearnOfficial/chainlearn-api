@@ -40,6 +40,7 @@ import type {
 } from "./credential.types.js";
 import { auditLog } from "../../audit/index.js";
 import { badgeService } from "../badges/badge.service.js";
+import { dispatchWebhook } from "../../services/webhook-dispatcher.js";
 import {
   stellarTxDurationSeconds,
   credentialsMintedTotal,
@@ -211,6 +212,23 @@ export class CredentialService {
         { credentialId: credential.id, userId, courseId, txHash },
         "Credential minted",
       );
+
+      try {
+        await dispatchWebhook({
+          id: crypto.randomUUID(),
+          event: "credential.minted",
+          timestamp: new Date(),
+          data: {
+            credentialId: credential.id,
+            userId,
+            courseId,
+            txHash,
+          },
+        });
+      } catch (err) {
+        logger.error({ err, userId, courseId }, "Failed to dispatch credential webhook");
+        // Don't fail the mint if webhook dispatch fails
+      }
 
       await cacheDel(cacheKey("user", "progress", userId));
       await cacheDel(cacheKey("credentials", "list", userId));
@@ -455,7 +473,8 @@ export class CredentialService {
 
     const completedModuleIds = new Set(submissionRows.map((r) => r.moduleId));
     const isComplete =
-      moduleIds.length > 0 && completedModuleIds.size === moduleIds.length;
+      moduleIds.length > 0 &&
+      moduleIds.every((id) => completedModuleIds.has(id));
 
     if (!isComplete) {
       // 404, not 403, per the endpoint's contract: a certificate simply does
@@ -504,7 +523,7 @@ export class CredentialService {
       courseTitle: course.title,
       courseDifficulty: course.difficulty,
       completedOn: completedAt.toISOString().slice(0, 10),
-      modulesCompleted: `${completedModuleIds.size} of ${moduleIds.length}`,
+      modulesCompleted: `${moduleIds.filter((id) => completedModuleIds.has(id)).length} of ${moduleIds.length}`,
       onChainVerificationUrl:
         credential && !credential.revoked
           ? buildVerificationUrl(config.STELLAR_NETWORK, credential.mintTxHash)

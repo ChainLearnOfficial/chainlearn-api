@@ -176,9 +176,12 @@ export class StellarClient {
     const requestId = getRequestId();
     logger.debug({ requestId, txHash }, "Fetching Stellar transaction");
     try {
-      const result = await withTimeout(
-        this.soroban.getTransaction(txHash),
-        READ_TIMEOUT_MS,
+      const result = await circuitBreakerExecute(
+        () =>
+          stellarRetry.execute(() =>
+            withTimeout(this.soroban.getTransaction(txHash), READ_TIMEOUT_MS),
+          ),
+        "read"
       );
       if (result.status === StellarSdk.rpc.Api.GetTransactionStatus.SUCCESS) {
         return { status: "SUCCESS" };

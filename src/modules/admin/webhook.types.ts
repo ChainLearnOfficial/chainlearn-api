@@ -3,6 +3,22 @@ import { validateWebhookUrl } from "../../utils/ssrf-guard.js";
 
 // ─── Webhook Event Types ────────────────────────────────────────────────────
 
+// Single source of truth for the event names (#808): the runtime list drives
+// request validation and the type is derived from it, so the two can't drift.
+export const WEBHOOK_EVENT_TYPES = [
+  "enrollment.created",
+  "quiz.submitted",
+  "quiz.passed",
+  "quiz.failed",
+  "reward.claimed",
+  "reward.queued",
+  "credential.minted",
+  "course.created",
+  "course.updated",
+  "course.deleted",
+] as const;
+
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 export type WebhookEventType =
   | "enrollment.created"
   | "quiz.submitted"
@@ -10,6 +26,7 @@ export type WebhookEventType =
   | "quiz.failed"
   | "reward.claimed"
   | "reward.queued"
+  | "reward.pending_confirmation"
   | "credential.minted"
   | "course.created"
   | "course.updated"
@@ -45,14 +62,22 @@ const webhookUrlSchema = z
     }
   });
 
+// Unknown or misspelled event names (e.g. "quiz.passd") would never match in
+// the dispatcher's exact-string filter, so reject them up front (#808).
+const webhookEventSchema = z.enum(WEBHOOK_EVENT_TYPES, {
+  errorMap: () => ({
+    message: `Invalid webhook event. Expected one of: ${WEBHOOK_EVENT_TYPES.join(", ")}`,
+  }),
+});
+
 export const createWebhookSchema = z.object({
   url: webhookUrlSchema,
-  events: z.array(z.string()).min(1, "At least one event is required"),
+  events: z.array(webhookEventSchema).min(1, "At least one event is required"),
 });
 
 export const updateWebhookSchema = z.object({
   url: webhookUrlSchema.optional(),
-  events: z.array(z.string()).min(1).optional(),
+  events: z.array(webhookEventSchema).min(1).optional(),
   active: z.boolean().optional(),
 });
 
@@ -74,6 +99,17 @@ export interface WebhookResponse {
   active: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * Response for POST /admin/webhooks only (#803). Carries the generated HMAC
+ * signing secret, which is returned exactly once — here, at creation time.
+ * The secret cannot be fetched again afterwards: get/list responses use
+ * WebhookResponse, which never includes it. Store it when the webhook is
+ * created; if it is lost, call rotate-secret to issue a new one.
+ */
+export interface CreatedWebhookResponse extends WebhookResponse {
+  secret: string;
 }
 
 export interface WebhookAttemptResponse {

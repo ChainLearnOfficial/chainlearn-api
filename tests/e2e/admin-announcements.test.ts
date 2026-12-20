@@ -1,9 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { buildApp } from "../../src/server.js";
 import { db } from "../../src/config/database.js";
-import { users, announcements } from "../../src/database/schema.js";
+import {
+  users,
+  announcements,
+  notifications,
+} from "../../src/database/schema.js";
 
 describe("Admin Announcement Management API (#353)", () => {
   let app: FastifyInstance;
@@ -44,7 +48,22 @@ describe("Admin Announcement Management API (#353)", () => {
       .onConflictDoNothing();
   });
 
+  // Unique per run so fan-out assertions (and cleanup) can't collide with
+  // notifications other suites create on the shared test database.
+  const fanOutTitle = (label: string) => `fanout-812-${label}-${Date.now()}`;
+  const fanOutTitles: string[] = [];
+
   afterAll(async () => {
+    if (fanOutTitles.length > 0) {
+      await db
+        .delete(notifications)
+        .where(
+          and(
+            eq(notifications.type, "announcement"),
+            inArray(notifications.title, fanOutTitles),
+          ),
+        );
+    }
     for (const id of createdIds) {
       await db.delete(announcements).where(eq(announcements.id, id));
     }
@@ -338,6 +357,64 @@ describe("Admin Announcement Management API (#353)", () => {
       expect(response.statusCode).toBe(200);
       const body = JSON.parse(response.payload);
       expect(body.data.some((a: { id: string }) => a.id === row!.id)).toBe(true);
+    });
+  });
+
+  describe("notification fan-out (#812)", () => {
+    const notificationsFor = (userId: string, title: string) =>
+      db
+        .select()
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.userId, userId),
+            eq(notifications.type, "announcement"),
+            eq(notifications.title, title),
+          ),
+        );
+
+    const create = async (title: string, priority: string) => {
+      fanOutTitles.push(title);
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/announcements",
+        headers: { authorization: `Bearer ${adminToken()}` },
+        payload: { title, message: "Fan-out test", priority },
+      });
+      expect(response.statusCode).toBe(201);
+      const body = JSON.parse(response.payload);
+      createdIds.push(body.data.id);
+      return body.data.id as string;
+    };
+
+    it("notifies active users exactly once for an urgent announcement", async () => {
+      const title = fanOutTitle("urgent");
+      await create(title, "urgent");
+
+      expect(await notificationsFor(nonAdminUserId, title)).toHaveLength(1);
+      expect(await notificationsFor(adminUserId, title)).toHaveLength(1);
+    });
+
+    it("does not notify for a normal announcement (feed-only)", async () => {
+      const title = fanOutTitle("normal");
+      await create(title, "normal");
+
+      expect(await notificationsFor(nonAdminUserId, title)).toHaveLength(0);
+    });
+
+    it("does not re-notify when an announcement is edited or escalated", async () => {
+      const title = fanOutTitle("edit");
+      const id = await create(title, "normal");
+
+      const response = await app.inject({
+        method: "PUT",
+        url: `/api/v1/admin/announcements/${id}`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+        payload: { priority: "urgent" },
+      });
+      expect(response.statusCode).toBe(200);
+
+      expect(await notificationsFor(nonAdminUserId, title)).toHaveLength(0);
     });
   });
 });

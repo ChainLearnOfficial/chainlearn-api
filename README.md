@@ -10,7 +10,7 @@ ChainLearn is a decentralized learning platform that enables users to:
 - Earn token rewards for passing quizzes (on-chain via Soroban)
 - Receive NFT credentials for course completion
 
-## Tech Stack
+## Tech Stacks
 
 | Layer | Technology |
 |-------|------------|

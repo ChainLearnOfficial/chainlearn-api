@@ -4,7 +4,7 @@
 
 This document outlines the implementation approach for fixing four medium-priority bugs related to caching, error handling, database schema, and distributed locking in the ChainLearn API.
 
-## Issues Summary
+## Summary of issues
 
 ### Issue #237: Lock TTL 30s too short for Stellar transactions
 

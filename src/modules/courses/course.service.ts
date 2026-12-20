@@ -1704,7 +1704,20 @@ export class CourseService {
       ? { ...data, prerequisites: data.prerequisites.filter((id) => id !== courseId) }
       : data;
 
-    // Publishing (isActive = true) ends the draft state (#376).
+    // Publishing (isActive = true) ends the draft state (#376) and must pass
+    // the same publish-readiness gate as publishCourse() so PUT cannot
+    // bypass module/quiz requirements.
+    if (sanitized.isActive === true && !existing.isActive) {
+      const check = await this.evaluatePublishReadiness(courseId);
+      if (!check.ready) {
+        throw new ValidationError({
+          requirements: check.issues
+            .filter((issue) => issue.severity === "blocking")
+            .map((issue) => issue.message),
+        });
+      }
+    }
+
     const values =
       sanitized.isActive === true ? { ...sanitized, isDraft: false } : sanitized;
 

@@ -39,12 +39,12 @@ ChainLearn is a decentralized learning platform that enables users to:
 cd chainlearn-api
 npm install
 
-# Start database and cache
-docker compose up -d
-
 # Configure environment
 cp .env.example .env
 # Edit .env with your Stellar keys and database URL
+
+# Start database and cache
+docker compose up -d
 
 # Run migrations
 npm run db:generate
@@ -274,10 +274,13 @@ npm test
 
 # Watch mode
 npm run test:watch
+
+# Run end-to-end tests via Docker Compose
+docker compose --profile test run --rm app-test
 ```
 
 Tests are located in `tests/` with unit tests under `unit/` and end-to-end API tests under `e2e/`.
 
 ## License
 
-MIT
+[MIT](LICENSE)

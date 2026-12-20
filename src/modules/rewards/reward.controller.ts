@@ -1,7 +1,11 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { rewardService } from "./reward.service.js";
 import type { AuthenticatedRequest } from "../../middleware/auth.js";
-import type { ClaimRewardBody, GetHistoryQuery } from "./reward.types.js";
+import type {
+  ClaimRewardBody,
+  GetHistoryQuery,
+  GetTransactionsQuery,
+} from "./reward.types.js";
 import {
   checkIdempotency,
   storeIdempotentResponse,
@@ -58,7 +62,7 @@ export class RewardController {
         statusCode,
         {
           success: false,
-          error: "Failed to process reward claim",
+          error: { code: "REQUEST_FAILED", message: "Failed to process reward claim" },
         }
       );
 
@@ -101,6 +105,50 @@ export class RewardController {
       success: true,
       data: history,
       pagination: { page, limit, total },
+    });
+  }
+
+  /**
+   * GET /api/v1/rewards/transactions
+   * List the authenticated user's reward-related blockchain transactions,
+   * each with its on-chain verification status against Stellar Horizon.
+   */
+  async transactions(
+    request: FastifyRequest<{ Querystring: GetTransactionsQuery }>,
+    reply: FastifyReply
+  ): Promise<void> {
+    const { authUser } = request as AuthenticatedRequest;
+    const { page, limit } = request.query;
+    const { transactions, total } = await rewardService.getTransactions(
+      authUser.id,
+      page,
+      limit
+    );
+
+    reply.send({
+      success: true,
+      data: transactions,
+      pagination: { page, limit, total },
+    });
+  }
+
+  /**
+   * GET /api/rewards/leaderboard
+   * Get the top earners by total credits. No authentication required.
+   */
+  async leaderboard(
+    request: FastifyRequest<{ Querystring: import("./reward.types.js").GetLeaderboardQuery }>,
+    reply: FastifyReply
+  ): Promise<void> {
+    const { limit } = request.query;
+    const entries = await rewardService.getLeaderboard(limit);
+
+    reply.send({
+      success: true,
+      data: {
+        entries,
+        generatedAt: new Date(),
+      },
     });
   }
 }

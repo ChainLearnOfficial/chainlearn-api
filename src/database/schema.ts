@@ -37,6 +37,11 @@ export const users = pgTable(
     language: varchar("language", { length: 10 }).default("en"),
     credits: integer("credits").notNull().default(0),
     isAdmin: boolean("is_admin").notNull().default(false),
+    // Set by AdminUsersService.banUser (#226). A non-null bannedAt makes
+    // authGuard reject the user with 403 before any route handler runs, so a
+    // ban takes effect on the next request without needing to revoke tokens.
+    bannedAt: timestamp("banned_at", { withTimezone: true }),
+    banReason: text("ban_reason"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -53,11 +58,6 @@ export const users = pgTable(
     // a soft delete — the row (and its enrollments/credentials, which are
     // never touched here) is preserved for on-chain record consistency.
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    // Set by AdminUsersService.banUser (#347). Null means the user is not banned.
-    // Once set, authGuard treats the user as banned and returns 403.
-    bannedAt: timestamp("banned_at", { withTimezone: true }),
-    // Reason for the ban, if any.
-    banReason: text("ban_reason"),
   },
   (table) => [index("idx_users_stellar_address").on(table.stellarAddress)]
 );
@@ -89,10 +89,25 @@ export const courses = pgTable(
       .notNull()
       .default([]),
     isActive: boolean("is_active").notNull().default(true),
+    // True while the course is a saved draft (#376). Tracked separately from
+    // isActive: a draft is never active, and publishing clears this flag.
+    isDraft: boolean("is_draft").notNull().default(false),
+    // Set by CourseService.archiveCourse (#358) when the course is hidden
+    // from listings. Distinguishes a deliberate archive from a course that
+    // was merely never published or was soft-deleted (both just isActive =
+    // false). Null for courses that were never archived.
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     // 0–100 accessibility score for the course's authored content (#326),
     // recomputed on every create/update. Null until first written. Advisory
     // only — a low score never blocks saving the course.
     accessibilityScore: integer("accessibility_score"),
+    // Course IDs that should be completed before this one (#354). Purely
+    // advisory — CourseService.enroll() never enforces this, it's surfaced
+    // to the client as a warning via getCoursePrerequisites().
+    prerequisites: jsonb("prerequisites")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -107,6 +122,36 @@ export const courses = pgTable(
       table.isActive,
       sql`${table.createdAt} DESC`
     ),
+  ]
+);
+
+// ─── Course Shares (referral links) ─────────────────────────────────────────
+
+export const courseShares = pgTable(
+  "course_shares",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id, { onDelete: "cascade" }),
+    // Short token embedded in the shareable URL. Unique so a code can be
+    // resolved to exactly one (user, course) pair.
+    referralCode: varchar("referral_code", { length: 16 }).notNull().unique(),
+    clickCount: integer("click_count").notNull().default(0),
+    enrollmentCount: integer("enrollment_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_course_shares_user_course").on(
+      table.userId,
+      table.courseId
+    ),
+    index("idx_course_shares_referral_code").on(table.referralCode),
   ]
 );
 
@@ -132,38 +177,7 @@ export const enrollments = pgTable(
       table.userId,
       table.courseId
     ),
-  ]
-);
-
-// ─── Course Shares (Referral Links) ─────────────────────────────────────────
-
-// One shareable referral link per user per course (#325). `referralCode` is
-// the short token embedded in the link; clickCount / enrollmentCount are
-// incremented as the link is opened and as referred users enrol, so
-// word-of-mouth growth can be measured (and later rewarded).
-export const courseShares = pgTable(
-  "course_shares",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    courseId: uuid("course_id")
-      .notNull()
-      .references(() => courses.id, { onDelete: "cascade" }),
-    referralCode: varchar("referral_code", { length: 16 }).notNull().unique(),
-    clickCount: integer("click_count").notNull().default(0),
-    enrollmentCount: integer("enrollment_count").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    uniqueIndex("idx_course_shares_user_course").on(
-      table.userId,
-      table.courseId
-    ),
-    index("idx_course_shares_referral_code").on(table.referralCode),
+    index("idx_enrollments_course_id").on(table.courseId),
   ]
 );
 
@@ -179,6 +193,14 @@ export const quizzes = pgTable(
     moduleId: varchar("module_id", { length: 100 }).notNull(),
     questions: jsonb("questions").notNull(),
     generatedFor: uuid("generated_for").references(() => users.id),
+    // Set by POST /admin/courses/:id/modules/:moduleId/quizzes/:quizId (#413).
+    // Null means the quiz is live. Archived quizzes stay visible to admins
+    // and are withheld from learners.
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    metadata: jsonb("metadata")
+      .$type<Record<string, string | number | boolean | null>>()
+      .notNull()
+      .default({}),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -206,6 +228,11 @@ export const quizSubmissions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     answers: jsonb("answers").notNull(),
     score: integer("score"),
+    // Snapshot of the quiz's question count and derived percentage at grading
+    // time (#801). Statistics read these instead of the live questions array
+    // so editing a quiz's questions doesn't rewrite historical results.
+    questionCount: integer("question_count"),
+    percentage: integer("percentage"),
     feedback: text("feedback"),
     rewardClaimed: boolean("reward_claimed").notNull().default(false),
     rewardPending: boolean("reward_pending").notNull().default(false),
@@ -237,6 +264,128 @@ export const quizSubmissions = pgTable(
       sql`(
         (reward_claimed::int + reward_pending::int + reward_failed::int) <= 1
       )`
+    ),
+  ]
+);
+
+// ─── Quiz Feedback ──────────────────────────────────────────────────────────
+
+export const quizFeedback = pgTable(
+  "quiz_feedback",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    quizId: uuid("quiz_id")
+      .notNull()
+      .references(() => quizzes.id, { onDelete: "cascade" }),
+    questionId: varchar("question_id", { length: 100 }).notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: varchar("type", { length: 20 }).notNull(),
+    comment: text("comment"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // One feedback submission per (quiz, question, user) — a second
+    // submission is rejected rather than silently overwriting the first.
+    uniqueIndex("idx_quiz_feedback_unique").on(
+      table.quizId,
+      table.questionId,
+      table.userId
+    ),
+    index("idx_quiz_feedback_quiz_question").on(
+      table.quizId,
+      table.questionId
+    ),
+    check(
+      "chk_quiz_feedback_type",
+      sql`type IN ('unclear', 'wrong', 'other')`
+    ),
+  ]
+);
+
+// ─── Course Reviews / Ratings ───────────────────────────────────────────────
+
+export const courseReviews = pgTable(
+  "course_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id, { onDelete: "cascade" }),
+    rating: integer("rating").notNull(),
+    reviewText: text("review_text"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_course_reviews_user_course").on(
+      table.userId,
+      table.courseId
+    ),
+    index("idx_course_reviews_course_id").on(table.courseId),
+    // Rating is a 1–5 star value; the DB rejects anything outside that
+    // range so a bad write can't skew a course's average rating.
+    check("chk_course_reviews_rating", sql`rating >= 1 AND rating <= 5`),
+  ]
+);
+
+// ─── Notifications ──────────────────────────────────────────────────────────
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: varchar("type", { length: 50 }).notNull(),
+    title: varchar("title", { length: 255 }).notNull(),
+    message: text("message").notNull(),
+    read: boolean("read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_notifications_user_created").on(
+      table.userId,
+      sql`${table.createdAt} DESC`
+    ),
+    index("idx_notifications_user_read").on(table.userId, table.read),
+  ]
+);
+
+// ─── Announcements ──────────────────────────────────────────────────────────
+
+export const announcements = pgTable(
+  "announcements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: varchar("title", { length: 255 }).notNull(),
+    message: text("message").notNull(),
+    priority: varchar("priority", { length: 20 }).notNull().default("normal"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+  },
+  (table) => [
+    // Matches the public listing's access pattern (WHERE active = true AND
+    // (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC).
+    index("idx_announcements_active_created").on(
+      table.active,
+      sql`${table.createdAt} DESC`
     ),
   ]
 );
@@ -292,12 +441,10 @@ export const idempotencyKeys = pgTable(
   (table) => [index("idx_idempotency_expires").on(table.expiresAt)]
 );
 
-// ─── Course Reviews ─────────────────────────────────────────────────────────
+// ─── Enrollment Waitlist ────────────────────────────────────────────────────
 
-// One rating/review per user per course (upsert on repeat submission).
-// Average rating is computed from this table and cached by CourseService.
-export const courseReviews = pgTable(
-  "course_reviews",
+export const enrollmentWaitlist = pgTable(
+  "enrollment_waitlist",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     userId: uuid("user_id")
@@ -306,8 +453,27 @@ export const courseReviews = pgTable(
     courseId: uuid("course_id")
       .notNull()
       .references(() => courses.id, { onDelete: "cascade" }),
-    rating: integer("rating").notNull(),
-    reviewText: text("review_text"),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_waitlist_user_course").on(table.userId, table.courseId),
+    index("idx_waitlist_course_position").on(table.courseId, table.position),
+  ]
+);
+
+// ─── Webhooks ───────────────────────────────────────────────────────────────
+
+export const webhooks = pgTable(
+  "webhooks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    url: varchar("url", { length: 2048 }).notNull(),
+    events: jsonb("events").$type<string[]>().notNull(), // e.g., ["enrollment", "quiz.completed", "reward.claimed"]
+    secret: varchar("secret", { length: 256 }).notNull(), // HMAC secret for signing payloads
+    active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -316,41 +482,109 @@ export const courseReviews = pgTable(
       .defaultNow(),
   },
   (table) => [
-    uniqueIndex("idx_course_reviews_user_course").on(
-      table.userId,
-      table.courseId,
-    ),
-    index("idx_course_reviews_course_id").on(table.courseId),
-    check("chk_course_reviews_rating", sql`(rating >= 1 AND rating <= 5)`),
+    index("idx_webhooks_active").on(table.active),
   ]
 );
 
-// ─── Notifications ──────────────────────────────────────────────────────────
+// ─── Webhook Attempts (for retry tracking) ──────────────────────────────────
 
-// In-app user notifications (reward claims, credential mints, system
-// announcements). Rows older than 30 days are purged by
-// jobs/cleanup-notifications.ts.
-export const notifications = pgTable(
-  "notifications",
+export const webhookAttempts = pgTable(
+  "webhook_attempts",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    userId: uuid("user_id")
+    webhookId: uuid("webhook_id")
       .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    type: varchar("type", { length: 50 }).notNull(),
-    title: varchar("title", { length: 255 }).notNull(),
-    message: text("message").notNull(),
-    read: boolean("read").notNull().default(false),
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    event: varchar("event", { length: 100 }).notNull(),
+    payload: jsonb("payload").notNull(),
+    statusCode: integer("status_code"),
+    responseBody: text("response_body"),
+    errorMessage: text("error_message"),
+    retryCount: integer("retry_count").notNull().default(0),
+    nextRetryAt: timestamp("next_retry_at", { withTimezone: true }),
+    succeededAt: timestamp("succeeded_at", { withTimezone: true }),
+    failedAt: timestamp("failed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
   (table) => [
-    index("idx_notifications_user_created").on(
+    index("idx_webhook_attempts_webhook_id").on(table.webhookId),
+    index("idx_webhook_attempts_event").on(table.event),
+    index("idx_webhook_attempts_next_retry").on(table.nextRetryAt),
+    index("idx_webhook_attempts_succeeded").on(table.succeededAt),
+  ]
+);
+
+// ─── Type exports for use in services ────────────────────────────────────────
+
+export type Webhook = typeof webhooks.$inferSelect;
+export type WebhookAttempt = typeof webhookAttempts.$inferSelect;
+// ─── Course Reports ─────────────────────────────────────────────────────────
+
+export const courseReports = pgTable(
+  "course_reports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    reason: varchar("reason", { length: 20 }).notNull(),
+    description: text("description"),
+    status: varchar("status", { length: 20 }).notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_course_reports_user_course").on(
       table.userId,
-      sql`${table.createdAt} DESC`,
+      table.courseId
     ),
-    index("idx_notifications_user_read").on(table.userId, table.read),
+    index("idx_course_reports_course_id").on(table.courseId),
+    index("idx_course_reports_status").on(table.status),
+    check(
+      "chk_course_reports_reason",
+      sql`${table.reason} IN ('inappropriate', 'outdated', 'error', 'other')`
+    ),
+    check(
+      "chk_course_reports_status",
+      sql`${table.status} IN ('pending', 'reviewed', 'dismissed')`
+    ),
+  ]
+);
+
+// ─── Sessions ───────────────────────────────────────────────────────────────
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // The JWT's `jti` claim. Unique so authGuard can upsert the same row on
+    // every request from the same token instead of inserting a new one.
+    tokenId: varchar("token_id", { length: 64 }).notNull(),
+    deviceInfo: text("device_info"),
+    ipAddress: varchar("ip_address", { length: 45 }),
+    lastActive: timestamp("last_active", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    // Set by SessionService.revokeSession. The session's jti is also added
+    // to the JWT denylist at the same time, so a revoked session's token
+    // stops working immediately rather than only once this row is checked.
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_sessions_token_id").on(table.tokenId),
+    index("idx_sessions_user_revoked").on(table.userId, table.revokedAt),
   ]
 );
 
@@ -361,6 +595,12 @@ export const auditLogs = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     event: varchar("event", { length: 255 }).notNull(),
     fields: jsonb("fields"),
+    // The admin (or other user) who performed the action (#806). A real
+    // column rather than only `fields.actorId` so "everything admin X did"
+    // is an indexed lookup instead of a JSONB scan. Nullable: system and
+    // learner-initiated events have no separate actor. Deliberately no FK to
+    // users — an audit row must outlive whatever happens to the account.
+    actorId: uuid("actor_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -371,5 +611,127 @@ export const auditLogs = pgTable(
     // range/ordering.
     index("idx_audit_logs_event").on(table.event),
     index("idx_audit_logs_created_at").on(table.createdAt),
+    index("idx_audit_logs_actor_id_created_at").on(table.actorId, table.createdAt),
+  ]
+);
+
+// ─── Badges ─────────────────────────────────────────────────────────────────
+export interface BadgeCriteria {
+  type?: string;
+  count?: number;
+  threshold?: number;
+  courseId?: string;
+  action?: string;
+  days?: number;
+  [key: string]: unknown;
+}
+
+export const badges = pgTable(
+  "badges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: varchar("name", { length: 255 }).notNull(),
+    description: text("description").notNull(),
+    iconUrl: text("icon_url").notNull(),
+    type: varchar("type", { length: 50 }).notNull(), // 'enrollment', 'quiz_completion', 'credential', 'streak', 'course_completion'
+    criteria: jsonb("criteria").$type<BadgeCriteria>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_badges_type").on(table.type),
+  ]
+);
+
+// ─── User Badges ────────────────────────────────────────────────────────────
+export const userBadges = pgTable(
+  "user_badges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    badgeId: uuid("badge_id")
+      .notNull()
+      .references(() => badges.id, { onDelete: "cascade" }),
+    earnedAt: timestamp("earned_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    progress: jsonb("progress").$type<Record<string, unknown>>(),
+  },
+  (table) => [
+    uniqueIndex("idx_user_badges_user_badge").on(table.userId, table.badgeId),
+    index("idx_user_badges_user_id").on(table.userId),
+  ]
+);
+
+// ─── Module Content ────────────────────────────────────────────────────────
+export type ContentType = "text" | "video" | "quiz" | "exercise";
+
+export interface TextContentPayload {
+  body: string;
+}
+
+export interface VideoContentPayload {
+  videoUrl: string;
+  durationSeconds?: number;
+  transcript?: string;
+}
+
+export interface QuizContentPayload {
+  quizId?: string;
+  questions?: Array<{
+    id: string;
+    text: string;
+    options: string[];
+    correctIndex: number;
+    explanation?: string;
+  }>;
+}
+
+export interface ExerciseContentPayload {
+  instructions: string;
+  starterCode?: string;
+  solution?: string;
+  language?: string;
+}
+
+export type ModuleContentPayload =
+  | TextContentPayload
+  | VideoContentPayload
+  | QuizContentPayload
+  | ExerciseContentPayload
+  | Record<string, unknown>;
+
+export const moduleContent = pgTable(
+  "module_content",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id, { onDelete: "cascade" }),
+    moduleId: varchar("module_id", { length: 100 }).notNull(),
+    title: varchar("title", { length: 255 }).notNull(),
+    type: varchar("type", { length: 20 }).notNull(), // 'text' | 'video' | 'quiz' | 'exercise'
+    content: jsonb("content").$type<ModuleContentPayload>().notNull(),
+    orderIndex: integer("order_index").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_module_content_course_module").on(table.courseId, table.moduleId),
+    index("idx_module_content_module_order").on(table.moduleId, table.orderIndex),
+    check(
+      "chk_module_content_type",
+      sql`type IN ('text', 'video', 'quiz', 'exercise')`
+    ),
   ]
 );

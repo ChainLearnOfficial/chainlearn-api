@@ -78,11 +78,12 @@ export class AuthController {
     await clearAuthFailures(request);
 
     // Generate JWT — jti enables per-token revocation via the Redis denylist.
+    const jti = crypto.randomUUID();
     const token = request.server.jwt.sign(
       {
         sub: authResult.user.id,
         stellarAddress: authResult.user.stellarAddress,
-        jti: crypto.randomUUID(),
+        jti,
       },
       { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
     );
@@ -92,6 +93,18 @@ export class AuthController {
     const refresh = await issueRefreshToken(
       authResult.user.id,
       authResult.user.stellarAddress
+    );
+
+    // Persist the refresh family on the session row so revokeSession can
+    // revoke the whole refresh chain (#814). Best-effort — a failure here
+    // must not block the login response.
+    const deviceInfo = (request.headers["user-agent"] as string) ?? null;
+    await sessionService.track(
+      authResult.user.id,
+      jti,
+      deviceInfo,
+      request.ip ?? null,
+      refresh.familyId,
     );
 
     auditLog("auth.login", {

@@ -3,6 +3,7 @@ import { db } from "../../config/database.js";
 import { sessions } from "../../database/schema.js";
 import { NotFoundError } from "../../utils/errors.js";
 import { revokeToken } from "../../middleware/auth.js";
+import { revokeRefreshFamily } from "./refresh-token.service.js";
 import { logger } from "../../utils/logger.js";
 
 // Must cover the longest a session's JWT can still be valid, so a revoked
@@ -31,11 +32,12 @@ export class SessionService {
     tokenId: string,
     deviceInfo: string | null,
     ipAddress: string | null,
+    familyId: string | null = null,
   ): Promise<void> {
     try {
       await db
         .insert(sessions)
-        .values({ userId, tokenId, deviceInfo, ipAddress })
+        .values({ userId, tokenId, deviceInfo, ipAddress, familyId })
         .onConflictDoUpdate({
           target: sessions.tokenId,
           set: { lastActive: new Date(), deviceInfo, ipAddress },
@@ -68,6 +70,11 @@ export class SessionService {
    * blacklists its token immediately (via the same Redis denylist authGuard
    * checks), so the session cannot be used again even though its JWT
    * hasn't naturally expired yet.
+   *
+   * Also revokes the refresh-token family associated with the session (#814),
+   * matching the behavior of the logout flow. If `familyId` is null (session
+   * created before this column was added), the family revocation is skipped
+   * gracefully.
    */
   async revokeSession(userId: string, sessionId: string): Promise<void> {
     const [session] = await db
@@ -85,6 +92,10 @@ export class SessionService {
       .where(eq(sessions.id, sessionId));
 
     await revokeToken(session.tokenId, JWT_TTL_SECONDS);
+
+    if (session.familyId) {
+      await revokeRefreshFamily(session.familyId, "session-revoked");
+    }
 
     logger.info({ userId, sessionId }, "Session revoked");
   }

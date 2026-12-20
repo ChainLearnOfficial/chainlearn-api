@@ -303,10 +303,13 @@ export class CourseService {
         throw new NotFoundError("Course");
       }
 
-      const [countResult] = await db
-        .select({ value: count() })
-        .from(enrollments)
-        .where(eq(enrollments.courseId, courseId));
+      const [[countResult], reviewStats] = await Promise.all([
+        db
+          .select({ value: count() })
+          .from(enrollments)
+          .where(eq(enrollments.courseId, courseId)),
+        this.getReviewStats(courseId),
+      ]);
 
       const moduleMetadata = this.normalizeCourseModules(course.courseModules);
       let modules: CourseModule[];
@@ -346,8 +349,8 @@ export class CourseService {
         contentHash: course.contentHash ?? null,
         modules,
         createdAt: course.createdAt,
-        averageRating: null,
-        reviewCount: 0,
+        averageRating: reviewStats.averageRating,
+        reviewCount: reviewStats.reviewCount,
       };
 
       await cacheSet(cacheKeyString, cachedDetail, 120);
@@ -553,6 +556,7 @@ export class CourseService {
   async enroll(
     userId: string,
     courseId: string,
+    referralCode?: string,
   ): Promise<{ contentHashMismatch: boolean }> {
     let storedContentHash: string | null = null;
 
@@ -602,6 +606,10 @@ export class CourseService {
 
         await tx.insert(enrollments).values({ userId, courseId });
       });
+
+      if (referralCode) {
+        await this.trackReferralEnrollment(referralCode, courseId, userId);
+      }
 
       // Remove from waitlist if enrolled successfully
       await waitlistService.removeFromWaitlist(userId, courseId);
@@ -2493,9 +2501,26 @@ export class CourseService {
    * available — the question text often contains the learning target.
    * When no quizzes exist for a module, objectives is an empty array.
    */
-  async getSyllabus(courseId: string): Promise<CourseSyllabus> {
+  async getSyllabus(courseId: string, viewerId?: string): Promise<CourseSyllabus> {
+    let isEnrolled = false;
+    if (viewerId) {
+      const enrollment = await db.query.enrollments.findFirst({
+        where: and(
+          eq(enrollments.userId, viewerId),
+          eq(enrollments.courseId, courseId),
+        ),
+        columns: { id: true },
+      });
+      isEnrolled = Boolean(enrollment);
+    }
+
     const namespace = "courses";
-    const ck = cacheKey(namespace, "syllabus", courseId);
+    const ck = cacheKey(
+      namespace,
+      "syllabus",
+      courseId,
+      isEnrolled ? "enrolled" : "public",
+    );
 
     const cached = await cacheGet<CourseSyllabus>(namespace, ck);
     if (cached) return cached;
@@ -2539,10 +2564,9 @@ export class CourseService {
       }));
     }
 
-    // Derive learning objectives from quiz questions for each module.
-    // Quiz question prompts represent the concrete skills a module teaches,
-    // making them a reasonable proxy for learning objectives.
-    if (syllabusModules.length > 0) {
+    // Derive learning objectives from quiz questions only for enrolled
+    // learners so assessment prompts are never leaked publicly.
+    if (isEnrolled && syllabusModules.length > 0) {
       const moduleIds = syllabusModules.map((m) => m.id);
       const quizRows = await db
         .select({

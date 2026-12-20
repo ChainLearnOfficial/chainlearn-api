@@ -2,13 +2,17 @@ import { z } from "zod";
 
 // ─── Request Schemas ────────────────────────────────────────────────────────
 
-export const joinWaitlistSchema = z.object({
-  courseId: z.string().uuid("Invalid course ID"),
-});
+export const joinWaitlistSchema = z
+  .object({
+    courseId: z.string().uuid("Invalid course ID").optional(),
+  })
+  .optional();
 
-export const leaveWaitlistSchema = z.object({
-  courseId: z.string().uuid("Invalid course ID"),
-});
+export const leaveWaitlistSchema = z
+  .object({
+    courseId: z.string().uuid("Invalid course ID").optional(),
+  })
+  .optional();
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 

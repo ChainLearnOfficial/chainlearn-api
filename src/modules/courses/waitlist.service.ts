@@ -30,9 +30,9 @@ export class WaitlistService {
    */
   async joinWaitlist(userId: string, courseId: string): Promise<JoinWaitlistResult> {
     return withLock(`waitlist:${courseId}`, async () => {
-      // Verify course exists
+      // Verify course exists and is active (matches CourseService.enroll)
       const [course] = await db.select().from(courses).where(eq(courses.id, courseId));
-      if (!course) {
+      if (!course || !course.isActive) {
         throw new NotFoundError("Course");
       }
 
@@ -175,6 +175,11 @@ export class WaitlistService {
     userId: string,
     courseId: string
   ): Promise<WaitlistStatus> {
+    const [course] = await db.select().from(courses).where(eq(courses.id, courseId));
+    if (!course) {
+      throw new NotFoundError("Course");
+    }
+
     const totalCountResult = await db
       .select({ count: count() })
       .from(enrollmentWaitlist)

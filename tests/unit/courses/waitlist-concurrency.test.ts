@@ -15,7 +15,7 @@ const { rows, locks, insertErrorRef, mockDb } = vi.hoisted(() => {
         }),
         where: vi.fn(async () => {
           if ((table as { __name?: string })?.__name === "courses") {
-            return [{ id: "course-1" }];
+            return [{ id: "course-1", isActive: true }];
           }
           const maxPos = waitlistRows.reduce((m, r) => Math.max(m, r.position), 0);
           return [{ maxPos }];

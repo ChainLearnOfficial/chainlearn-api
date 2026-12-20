@@ -62,15 +62,35 @@ export async function reconcilePendingRewards(): Promise<void> {
           const txResult = await stellarClient.getTransaction(submission.txHash!);
 
           if (txResult.status === "SUCCESS") {
+            // Use the amount persisted at claim time; fall back to the module
+            // constant only for rows written before the rewardAmount column
+            // existed (mirrors reward.service.ts lines 538/558/626).
+            const amount = submission.rewardAmount ?? REWARD_AMOUNT;
+
             await db.transaction(async (tx) => {
-              await tx
+              // Re-check rewardClaimed inside the transaction so that two
+              // concurrent reconcile ticks (or two replicas) that both saw
+              // rewardClaimed=false in the SELECT cannot both commit credits.
+              // The second UPDATE matches 0 rows and credits are granted once.
+              const updated = await tx
                 .update(quizSubmissions)
                 .set({ rewardClaimed: true, rewardPending: false })
-                .where(eq(quizSubmissions.id, submission.id));
+                .where(
+                  and(
+                    eq(quizSubmissions.id, submission.id),
+                    eq(quizSubmissions.rewardClaimed, false)
+                  )
+                )
+                .returning({ id: quizSubmissions.id });
+
+              if (updated.length === 0) {
+                // Another tick already claimed this row — skip the credit.
+                return;
+              }
 
               await tx
                 .update(users)
-                .set({ credits: sql`${users.credits} + ${REWARD_AMOUNT}` })
+                .set({ credits: sql`${users.credits} + ${amount}` })
                 .where(eq(users.id, submission.userId));
             });
             reconciled++;

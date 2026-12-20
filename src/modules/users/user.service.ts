@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { eq, count, sql, desc, and, lt, isNull, inArray, ne, notInArray, type SQL } from "drizzle-orm";
+import { eq, count, sql, desc, and, isNull, inArray, ne, notInArray, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { db } from "../../config/database.js";
 import {
@@ -12,6 +12,9 @@ import {
   credentials,
   courses,
   quizzes,
+  notifications,
+  badges,
+  userBadges,
   type CourseModuleDefinition,
 } from "../../database/schema.js";
 import { config } from "../../config/index.js";
@@ -33,11 +36,19 @@ import {
   type CandidateCourse,
   type ScoredCourse,
 } from "./recommendations.js";
+import {
+  compareActivityKeys,
+  decodeActivityCursor,
+  encodeActivityCursor,
+  isAfterActivityCursor,
+  tieBehaviour,
+} from "./activity-cursor.js";
 import type {
   ActivityQuery,
   AvatarUpload,
   UpdateProfileBody,
   UserActivity,
+  UserActivityType,
   UserActivityPage,
   UserProfile,
   UserProgress,
@@ -145,9 +156,11 @@ export class UserService {
     ] = await Promise.all([
       db.select({ value: count() }).from(enrollments).where(eq(enrollments.userId, userId)),
       db.select({ value: count() }).from(enrollments).where(sql`${enrollments.userId} = ${userId} AND ${enrollments.completedAt} IS NOT NULL`),
-      db.select({ total: sql<number>`COALESCE(SUM(${quizSubmissions.score}), 0)` }).from(quizSubmissions).where(eq(quizSubmissions.userId, userId)),
+      // #809: superseded (retried) submissions are excluded so a retried quiz
+      // counts once — matches getCourseProgress/getLearningStats/badges.
+      db.select({ total: sql<number>`COALESCE(SUM(${quizSubmissions.score}), 0)` }).from(quizSubmissions).where(and(eq(quizSubmissions.userId, userId), eq(quizSubmissions.superseded, false))),
       db.select({ value: count() }).from(credentials).where(eq(credentials.userId, userId)),
-      db.select({ value: count() }).from(quizSubmissions).where(sql`${quizSubmissions.userId} = ${userId} AND ${quizSubmissions.rewardClaimed} = true`)
+      db.select({ value: count() }).from(quizSubmissions).where(and(eq(quizSubmissions.userId, userId), eq(quizSubmissions.rewardClaimed, true), eq(quizSubmissions.superseded, false)))
     ]);
 
     const progress: UserProgress = {
@@ -323,8 +336,13 @@ export class UserService {
     query: ActivityQuery,
   ): Promise<UserActivityPage> {
     const namespace = "user";
-    const cursor = query.cursor ?? "latest";
-    const cacheKeyString = cacheKey(namespace, "activity", userId, cursor, query.limit);
+    const cacheKeyString = cacheKey(
+      namespace,
+      "activity",
+      userId,
+      query.cursor ?? "latest",
+      query.limit,
+    );
 
     const cachedActivity = await cacheGet<UserActivityPage>(
       namespace,
@@ -332,18 +350,47 @@ export class UserService {
     );
     if (cachedActivity) return cachedActivity;
 
-    const cursorDate = query.cursor ? new Date(query.cursor) : null;
+    // #805: keyset on (timestamp, type, id) — see activity-cursor.ts. The
+    // route validates the cursor, so a null here only means "first page".
+    const cursor = query.cursor ? decodeActivityCursor(query.cursor) : null;
+    if (query.cursor && !cursor) {
+      throw new ValidationError({ cursor: ["Invalid cursor"] });
+    }
     const limit = query.limit + 1;
-    const beforeCursor = (
-      userIdColumn: AnyPgColumn,
-      timestampColumn:
-        | typeof enrollments.enrolledAt
-        | typeof quizSubmissions.submittedAt
-        | typeof credentials.mintedAt,
-    ): SQL =>
-      cursorDate
-        ? and(eq(userIdColumn, userId), lt(timestampColumn, cursorDate))!
-        : eq(userIdColumn, userId);
+
+    // Compare and order at millisecond precision: that's all the cursor (a
+    // JS Date) can carry, and Postgres stores microseconds. Without the
+    // truncation, rows a few microseconds apart would look "equal" in JS
+    // but not in SQL, and the tie-break below would misfire.
+    const ms = (column: AnyPgColumn): SQL => sql`date_trunc('milliseconds', ${column})`;
+
+    const afterCursor = (
+      type: UserActivityType,
+      idColumn: AnyPgColumn,
+      timestampColumn: AnyPgColumn,
+    ): SQL | undefined => {
+      if (!cursor) return undefined;
+      const ts = sql`${cursor.timestamp.toISOString()}::timestamptz`;
+      switch (tieBehaviour(type, cursor)) {
+        case "include":
+          return sql`${ms(timestampColumn)} <= ${ts}`;
+        case "exclude":
+          return sql`${ms(timestampColumn)} < ${ts}`;
+        case "byId":
+          return sql`(${ms(timestampColumn)} < ${ts} OR (${ms(timestampColumn)} = ${ts} AND ${idColumn} < ${cursor.id}::uuid))`;
+      }
+    };
+
+    // The sort key's timestamp comes from SQL rather than from the driver's
+    // Date parse: pg converts fractional seconds with float math, which can
+    // land a millisecond off date_trunc's value and break the tie-break.
+    const msKey = (column: AnyPgColumn) =>
+      sql<string>`to_char(${ms(column)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+    const sourceOrder = (idColumn: AnyPgColumn, timestampColumn: AnyPgColumn): SQL[] => [
+      sql`${ms(timestampColumn)} DESC`,
+      desc(idColumn),
+    ];
 
     const [enrollmentRows, submissionRows, credentialRows, rewardRows] =
       await Promise.all([
@@ -353,11 +400,17 @@ export class UserService {
             courseId: enrollments.courseId,
             courseTitle: courses.title,
             timestamp: enrollments.enrolledAt,
+            sortTs: msKey(enrollments.enrolledAt),
           })
           .from(enrollments)
           .innerJoin(courses, eq(courses.id, enrollments.courseId))
-          .where(beforeCursor(enrollments.userId, enrollments.enrolledAt))
-          .orderBy(desc(enrollments.enrolledAt))
+          .where(
+            and(
+              eq(enrollments.userId, userId),
+              afterCursor("enrollment", enrollments.id, enrollments.enrolledAt),
+            ),
+          )
+          .orderBy(...sourceOrder(enrollments.id, enrollments.enrolledAt))
           .limit(limit),
         db
           .select({
@@ -367,12 +420,18 @@ export class UserService {
             courseTitle: courses.title,
             score: quizSubmissions.score,
             timestamp: quizSubmissions.submittedAt,
+            sortTs: msKey(quizSubmissions.submittedAt),
           })
           .from(quizSubmissions)
           .innerJoin(quizzes, eq(quizzes.id, quizSubmissions.quizId))
           .innerJoin(courses, eq(courses.id, quizzes.courseId))
-          .where(beforeCursor(quizSubmissions.userId, quizSubmissions.submittedAt))
-          .orderBy(desc(quizSubmissions.submittedAt))
+          .where(
+            and(
+              eq(quizSubmissions.userId, userId),
+              afterCursor("quiz_submission", quizSubmissions.id, quizSubmissions.submittedAt),
+            ),
+          )
+          .orderBy(...sourceOrder(quizSubmissions.id, quizSubmissions.submittedAt))
           .limit(limit),
         db
           .select({
@@ -382,11 +441,17 @@ export class UserService {
             score: credentials.score,
             mintTxHash: credentials.mintTxHash,
             timestamp: credentials.mintedAt,
+            sortTs: msKey(credentials.mintedAt),
           })
           .from(credentials)
           .innerJoin(courses, eq(courses.id, credentials.courseId))
-          .where(beforeCursor(credentials.userId, credentials.mintedAt))
-          .orderBy(desc(credentials.mintedAt))
+          .where(
+            and(
+              eq(credentials.userId, userId),
+              afterCursor("credential_mint", credentials.id, credentials.mintedAt),
+            ),
+          )
+          .orderBy(...sourceOrder(credentials.id, credentials.mintedAt))
           .limit(limit),
         db
           .select({
@@ -397,79 +462,98 @@ export class UserService {
             rewardAmount: quizSubmissions.rewardAmount,
             txHash: quizSubmissions.txHash,
             timestamp: quizSubmissions.submittedAt,
+            sortTs: msKey(quizSubmissions.submittedAt),
           })
           .from(quizSubmissions)
           .innerJoin(quizzes, eq(quizzes.id, quizSubmissions.quizId))
           .innerJoin(courses, eq(courses.id, quizzes.courseId))
           .where(
-            cursorDate
-              ? and(
-                  eq(quizSubmissions.userId, userId),
-                  eq(quizSubmissions.rewardClaimed, true),
-                  lt(quizSubmissions.submittedAt, cursorDate),
-                )
-              : and(
-                  eq(quizSubmissions.userId, userId),
-                  eq(quizSubmissions.rewardClaimed, true),
-                ),
+            and(
+              eq(quizSubmissions.userId, userId),
+              eq(quizSubmissions.rewardClaimed, true),
+              afterCursor("reward_claim", quizSubmissions.id, quizSubmissions.submittedAt),
+            ),
           )
-          .orderBy(desc(quizSubmissions.submittedAt))
+          .orderBy(...sourceOrder(quizSubmissions.id, quizSubmissions.submittedAt))
           .limit(limit),
       ]);
 
-    const activities: UserActivity[] = [
-      ...enrollmentRows.map((row) => ({
-        type: "enrollment" as const,
-        title: `Enrolled in ${row.courseTitle}`,
-        timestamp: row.timestamp,
-        metadata: {
-          enrollmentId: row.id,
-          courseId: row.courseId,
-        },
-      })),
-      ...submissionRows.map((row) => ({
-        type: "quiz_submission" as const,
-        title: `Submitted quiz for ${row.courseTitle}`,
-        timestamp: row.timestamp,
-        metadata: {
-          submissionId: row.id,
-          quizId: row.quizId,
-          courseId: row.courseId,
-          score: row.score,
-        },
-      })),
-      ...credentialRows.map((row) => ({
-        type: "credential_mint" as const,
-        title: `Minted credential for ${row.courseTitle}`,
-        timestamp: row.timestamp,
-        metadata: {
-          credentialId: row.id,
-          courseId: row.courseId,
-          score: row.score,
-          mintTxHash: row.mintTxHash,
-        },
-      })),
-      ...rewardRows.map((row) => ({
-        type: "reward_claim" as const,
-        title: `Claimed quiz reward for ${row.courseTitle}`,
-        timestamp: row.timestamp,
-        metadata: {
-          submissionId: row.id,
-          quizId: row.quizId,
-          courseId: row.courseId,
-          rewardAmount: row.rewardAmount,
-          txHash: row.txHash,
-        },
-      })),
-    ].sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+    // `key` carries the sort/cursor identity alongside each item; it's
+    // stripped before the page is returned so the response shape is unchanged.
+    type Keyed = { key: { timestamp: Date; type: UserActivityType; id: string }; item: UserActivity };
+    const keyed = (
+      type: UserActivityType,
+      row: { id: string; sortTs: string },
+      item: UserActivity,
+    ): Keyed => ({
+      key: { timestamp: new Date(row.sortTs), type, id: row.id.toLowerCase() },
+      item,
+    });
 
-    const pageItems = activities.slice(0, query.limit);
+    const merged: Keyed[] = [
+      ...enrollmentRows.map((row) =>
+        keyed("enrollment", row, {
+          type: "enrollment" as const,
+          title: `Enrolled in ${row.courseTitle}`,
+          timestamp: row.timestamp,
+          metadata: {
+            enrollmentId: row.id,
+            courseId: row.courseId,
+          },
+        }),
+      ),
+      ...submissionRows.map((row) =>
+        keyed("quiz_submission", row, {
+          type: "quiz_submission" as const,
+          title: `Submitted quiz for ${row.courseTitle}`,
+          timestamp: row.timestamp,
+          metadata: {
+            submissionId: row.id,
+            quizId: row.quizId,
+            courseId: row.courseId,
+            score: row.score,
+          },
+        }),
+      ),
+      ...credentialRows.map((row) =>
+        keyed("credential_mint", row, {
+          type: "credential_mint" as const,
+          title: `Minted credential for ${row.courseTitle}`,
+          timestamp: row.timestamp,
+          metadata: {
+            credentialId: row.id,
+            courseId: row.courseId,
+            score: row.score,
+            mintTxHash: row.mintTxHash,
+          },
+        }),
+      ),
+      ...rewardRows.map((row) =>
+        keyed("reward_claim", row, {
+          type: "reward_claim" as const,
+          title: `Claimed quiz reward for ${row.courseTitle}`,
+          timestamp: row.timestamp,
+          metadata: {
+            submissionId: row.id,
+            quizId: row.quizId,
+            courseId: row.courseId,
+            rewardAmount: row.rewardAmount,
+            txHash: row.txHash,
+          },
+        }),
+      ),
+    ]
+      // The SQL already filtered on the cursor; re-checking here with the
+      // same predicate keeps JS and SQL from ever disagreeing at the edge.
+      .filter((entry) => !cursor || isAfterActivityCursor(entry.key, cursor))
+      .sort((a, b) => compareActivityKeys(a.key, b.key));
+
+    const pageEntries = merged.slice(0, query.limit);
+    const last = pageEntries[pageEntries.length - 1];
     const page: UserActivityPage = {
-      activities: pageItems,
+      activities: pageEntries.map((entry) => entry.item),
       nextCursor:
-        activities.length > query.limit && pageItems.length > 0
-          ? pageItems[pageItems.length - 1].timestamp.toISOString()
-          : null,
+        merged.length > query.limit && last ? encodeActivityCursor(last.key) : null,
     };
 
     await cacheSet(cacheKeyString, page, 30);
@@ -782,6 +866,12 @@ export class UserService {
   }
 
   async deleteAccount(userId: string): Promise<void> {
+    // Read the avatar URL before the update nulls it (#810).
+    const existing = await db.query.users.findFirst({
+      where: eq(users.id, userId),
+      columns: { avatarUrl: true },
+    });
+
     const userSessions = await db
       .select()
       .from(sessions)
@@ -801,12 +891,26 @@ export class UserService {
         displayName: null,
         background: null,
         learningGoal: null,
+        // #810: the avatar is user-uploaded PII too.
+        avatarUrl: null,
       })
       .where(eq(users.id, userId))
       .returning();
 
     if (!deleted) {
       throw new NotFoundError("User");
+    }
+
+    // #810: remove the stored avatar file now that the URL is cleared. A
+    // failed unlink must not undo an otherwise-completed deletion, so it is
+    // logged rather than thrown.
+    try {
+      await this.deleteLocalAvatar(existing?.avatarUrl ?? null);
+    } catch (err) {
+      logger.warn(
+        { userId, err },
+        "Failed to remove avatar file during account deletion",
+      );
     }
 
     const invalidations = await Promise.allSettled([
@@ -840,7 +944,14 @@ export class UserService {
       throw new NotFoundError("User");
     }
 
-    const [enrollmentRows, submissionRows, credentialRows] = await Promise.all([
+    const [
+      enrollmentRows,
+      submissionRows,
+      credentialRows,
+      notificationRows,
+      badgeRows,
+      sessionRows,
+    ] = await Promise.all([
       db
         .select({
           courseId: enrollments.courseId,
@@ -878,6 +989,42 @@ export class UserService {
         .from(credentials)
         .innerJoin(courses, eq(credentials.courseId, courses.id))
         .where(eq(credentials.userId, userId)),
+      // #807: notifications, badge awards and sessions are personal data too.
+      db
+        .select({
+          id: notifications.id,
+          type: notifications.type,
+          title: notifications.title,
+          message: notifications.message,
+          read: notifications.read,
+          createdAt: notifications.createdAt,
+        })
+        .from(notifications)
+        .where(eq(notifications.userId, userId)),
+      db
+        .select({
+          badgeId: userBadges.badgeId,
+          badgeName: badges.name,
+          badgeDescription: badges.description,
+          earnedAt: userBadges.earnedAt,
+          progress: userBadges.progress,
+        })
+        .from(userBadges)
+        .innerJoin(badges, eq(userBadges.badgeId, badges.id))
+        .where(eq(userBadges.userId, userId)),
+      // tokenId (the JWT jti) is deliberately omitted: it's an auth secret
+      // identifier, not data about the user.
+      db
+        .select({
+          id: sessions.id,
+          deviceInfo: sessions.deviceInfo,
+          ipAddress: sessions.ipAddress,
+          lastActive: sessions.lastActive,
+          revokedAt: sessions.revokedAt,
+          createdAt: sessions.createdAt,
+        })
+        .from(sessions)
+        .where(eq(sessions.userId, userId)),
     ]);
 
     const rewardClaims = submissionRows
@@ -913,6 +1060,9 @@ export class UserService {
       })),
       credentials: credentialRows,
       rewardClaims,
+      notifications: notificationRows,
+      badges: badgeRows,
+      sessions: sessionRows,
     };
 
     await auditLog("user.data_exported", { userId });

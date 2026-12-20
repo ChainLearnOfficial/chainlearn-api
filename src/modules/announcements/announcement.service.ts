@@ -82,7 +82,7 @@ export class AnnouncementService {
     };
   }
 
-  async create(data: CreateAnnouncementBody): Promise<Announcement> {
+  async create(data: CreateAnnouncementBody, actorId: string): Promise<Announcement> {
     const [row] = await db
       .insert(announcements)
       .values({
@@ -95,6 +95,7 @@ export class AnnouncementService {
       .returning();
 
     await auditLog("announcement.created", {
+      actorId,
       announcementId: row.id,
       priority: row.priority,
     });
@@ -145,6 +146,11 @@ export class AnnouncementService {
 
   /** Updates never trigger notification fan-out — see fanOut(). */
   async update(id: string, data: UpdateAnnouncementBody): Promise<Announcement> {
+  async update(
+    id: string,
+    data: UpdateAnnouncementBody,
+    actorId: string,
+  ): Promise<Announcement> {
     const [row] = await db
       .update(announcements)
       .set(data)
@@ -155,13 +161,13 @@ export class AnnouncementService {
       throw new NotFoundError("Announcement");
     }
 
-    await auditLog("announcement.updated", { announcementId: id });
+    await auditLog("announcement.updated", { actorId, announcementId: id });
     logger.info({ announcementId: id }, "Announcement updated");
 
     return this.toAnnouncement(row);
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, actorId: string): Promise<void> {
     const [row] = await db
       .delete(announcements)
       .where(eq(announcements.id, id))
@@ -171,7 +177,7 @@ export class AnnouncementService {
       throw new NotFoundError("Announcement");
     }
 
-    await auditLog("announcement.deleted", { announcementId: id });
+    await auditLog("announcement.deleted", { actorId, announcementId: id });
     logger.info({ announcementId: id }, "Announcement deleted");
   }
 }

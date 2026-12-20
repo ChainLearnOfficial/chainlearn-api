@@ -63,7 +63,8 @@ export type AuditEvent =
   | "webhook.deleted"
   | "webhook.secret_rotated"
   | "rate_limit.exceeded"
-  | "cache.invalidated";
+  | "cache.invalidated"
+  | "auth.lockout_triggered";
 
 export interface AuditFields {
   userId?: string;
@@ -110,11 +111,21 @@ export interface AuditFields {
   priority?: string;
   /** Operator-supplied promotion or external reference for a credit change. */
   reference?: string;
+  /**
+   * The user who performed the action — for admin mutations, the admin
+   * (#806). Also written to the indexed audit_logs.actor_id column.
+   */
   actorId?: string;
   /** When the ban being lifted was originally applied (user.unbanned). */
   bannedAt?: string;
+  /** Prior values of the fields an update changed (#806). */
+  before?: Record<string, unknown>;
+  /** New values of the fields an update changed (#806). */
+  after?: Record<string, unknown>;
   creditsBefore?: number;
   creditsAfter?: number;
+  method?: string;
+  stellarAddress?: string;
 }
 
 export async function auditLog(
@@ -125,7 +136,11 @@ export async function auditLog(
   logger.info({ audit: true, event, ...auditFields }, `audit: ${event}`);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await db.insert(auditLogs).values({ event, fields: auditFields });
+      await db.insert(auditLogs).values({
+        event,
+        fields: auditFields,
+        actorId: fields.actorId ?? null,
+      });
       return;
     } catch (err) {
       if (attempt < 2) {

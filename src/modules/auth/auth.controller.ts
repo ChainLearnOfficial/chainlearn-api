@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { authService } from "./auth.service.js";
-import type { ChallengeBody, VerifyBody } from "./auth.types.js";
 import {
   recordAuthFailure,
   clearAuthFailures,

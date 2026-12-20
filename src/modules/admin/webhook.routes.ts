@@ -26,10 +26,11 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: import("./webhook.types.js").CreateWebhookBody }>(
     "/",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.webhookCreate },
+      bodyLimit: ROUTE_BODY_LIMITS.webhookCreate,
       preHandler: [validate({ body: createWebhookSchema })],
       schema: {
-        description: "Create a new webhook",
+        description:
+          "Create a new webhook. The response includes `secret`, the HMAC-SHA256 key used to sign deliveries. It is returned only in this response and cannot be retrieved later (get/list never include it); store it now, or call rotate-secret to issue a new one (#803).",
         tags: ["webhooks"],
         security: [{ bearerAuth: [] }],
         body: {

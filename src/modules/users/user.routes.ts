@@ -35,7 +35,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.put<{ Body: import("./user.types.js").UpdateProfileBody }>(
     "/me",
     {
-      config: { bodyLimit: ROUTE_BODY_LIMITS.profileUpdate },
+      bodyLimit: ROUTE_BODY_LIMITS.profileUpdate,
       preHandler: [validate({ body: updateProfileSchema })],
       schema: {
         description: "Update authenticated user profile",
@@ -67,7 +67,12 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         querystring: {
           type: "object",
           properties: {
-            cursor: { type: "string", format: "date-time" },
+            cursor: {
+              type: "string",
+              maxLength: 512,
+              description:
+                "Opaque cursor: pass pagination nextCursor from the previous page. Items are ordered newest first; items created after paging began are not included in later pages.",
+            },
             limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
           },
         },

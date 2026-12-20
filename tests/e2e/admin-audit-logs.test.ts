@@ -261,16 +261,28 @@ describe("Admin Audit Logs API (#289)", () => {
       }
     });
 
-    it("should treat an unparseable cursor as absent and start from the first page", async () => {
+    it("should reject an unparseable cursor with 400", async () => {
       const response = await app.inject({
         method: "GET",
         url: `/api/v1/admin/audit-logs?event=${cursorEvent}&limit=2&cursor=not-a-valid-cursor`,
         headers: { authorization: `Bearer ${adminToken()}` },
       });
 
-      expect(response.statusCode).toBe(200);
-      const body = JSON.parse(response.payload);
-      expect(body.data.length).toBe(2);
+      expect(response.statusCode).toBe(400);
+    });
+
+    it("should reject a cursor whose id is not a UUID with 400, not 500 (#799)", async () => {
+      const cursor = Buffer.from(
+        JSON.stringify({ createdAt: new Date().toISOString(), id: "x" }),
+        "utf8",
+      ).toString("base64url");
+      const response = await app.inject({
+        method: "GET",
+        url: `/api/v1/admin/audit-logs?event=${cursorEvent}&limit=2&cursor=${encodeURIComponent(cursor)}`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+      });
+
+      expect(response.statusCode).toBe(400);
     });
 
     it("a manually-encoded cursor should resume immediately after the given row", async () => {

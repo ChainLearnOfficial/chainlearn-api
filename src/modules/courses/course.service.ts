@@ -3171,10 +3171,16 @@ export class CourseService {
 
     const existingModules = (course.modules ?? []) as CourseModuleDefinition[];
 
-    // Validate that the provided IDs exactly match the course's modules —
-    // all IDs must be present, no extras, no missing.
+    // Validate that the provided IDs are a true permutation of the course's
+    // modules — no duplicates, no extras, no missing (#861).
     const existingIds = new Set(existingModules.map((m) => m.id));
     const providedIds = new Set(moduleIds);
+
+    if (providedIds.size !== moduleIds.length) {
+      throw new ValidationError({
+        moduleIds: ["Duplicate module IDs are not allowed"],
+      });
+    }
 
     if (existingIds.size !== providedIds.size) {
       throw new ForbiddenError(

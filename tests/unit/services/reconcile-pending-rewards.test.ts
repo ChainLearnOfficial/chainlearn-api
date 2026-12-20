@@ -65,7 +65,10 @@ vi.mock("../../../src/utils/logger.js", () => ({
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
-import { reconcilePendingRewards } from "../../../src/jobs/reconcile-pending-rewards.js";
+import {
+  reconcilePendingRewards,
+  sweepStalePendingRewards,
+} from "../../../src/jobs/reconcile-pending-rewards.js";
 import { db } from "../../../src/config/database.js";
 
 function buildSelectChain(rows: unknown[]) {
@@ -192,5 +195,29 @@ describe("reconcilePendingRewards (#207)", () => {
 
     expect(mockGetTransaction).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("releases stale pending submissions with NULL txHash for retry (#858)", async () => {
+    const staleChain = buildSelectChain([{ id: "sub-stale-1" }]);
+    vi.mocked(db.select).mockReturnValueOnce(staleChain as any);
+
+    const released = await sweepStalePendingRewards(60_000);
+
+    expect(released).toBe(1);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockSet).toHaveBeenCalledWith({
+      rewardPending: false,
+      rewardFailed: false,
+    });
+  });
+
+  it("does not release anything when no stale pending submissions exist (#858)", async () => {
+    const emptyChain = buildSelectChain([]);
+    vi.mocked(db.select).mockReturnValueOnce(emptyChain as any);
+
+    const released = await sweepStalePendingRewards(60_000);
+
+    expect(released).toBe(0);
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 });

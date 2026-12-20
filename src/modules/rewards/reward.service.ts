@@ -692,7 +692,7 @@ export class RewardService {
     }));
 
     const result = { history, total: totalResult?.value ?? 0 };
-    await cacheSet(cacheKeyString, result, 30);
+    await cacheSet(cacheKeyString, result, 300);
 
     return result;
   }

@@ -117,14 +117,13 @@ export class QuizService {
     // claimable reward) or consume a rate-limit slot.
     await this.assertModuleBelongsToCourse(data.courseId, data.moduleId);
 
-    await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
-
     // Serialize the check-and-insert so concurrent requests for the same
     // user+module cannot both miss the lookup and insert duplicate quizzes.
     const lockKey = `quiz-generate:${userId}:${data.courseId}:${data.moduleId}`;
     try {
       return await withLock(lockKey, async () => {
-        // Check for existing quiz for this user/module
+        // Check for existing quiz for this user/module before consuming
+        // rate-limit quota (#857), so cache-hit reads never burn credits.
         const existing = await db.query.quizzes.findFirst({
           where: and(
             eq(quizzes.courseId, data.courseId),
@@ -146,6 +145,8 @@ export class QuizService {
             createdAt: existing.createdAt,
           };
         }
+
+        await this.assertGenerationAllowed(userId, data.courseId, data.moduleId);
 
         const generatedQuestions = this.shuffleQuestions(
           await this.generateQuestions(userId, {

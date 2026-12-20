@@ -10,7 +10,7 @@
 //   • Not found / failed  → rewardPending=false, rewardFailed=true (allow retry)
 //   • Horizon unreachable → skip and try again next tick
 
-import { eq, and, isNotNull, ne } from "drizzle-orm";
+import { eq, and, isNotNull, isNull, lt, ne } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { db } from "../config/database.js";
 import { quizSubmissions, users } from "../database/schema.js";
@@ -22,6 +22,54 @@ import { dispatchWebhook } from "../services/webhook-dispatcher.js";
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1_000; // 5 minutes
 const BATCH_LIMIT = 50;
 const REWARD_AMOUNT = 10;
+export const STALE_PENDING_THRESHOLD_MS = 15 * 60 * 1_000; // 15 minutes
+
+/**
+ * Sweep submissions stranded in `rewardPending = true` with `txHash = NULL`
+ * (e.g. process crashed between phase 1 pending-mark and Stellar submit /
+ * finalize). Resets them to `rewardPending = false, rewardFailed = false`
+ * so `claimReward` or `recoverLostJobs` can retry them (#858).
+ */
+export async function sweepStalePendingRewards(
+  thresholdMs: number = STALE_PENDING_THRESHOLD_MS,
+): Promise<number> {
+  const cutoff = new Date(Date.now() - thresholdMs);
+  const stalePending = await db
+    .select({ id: quizSubmissions.id })
+    .from(quizSubmissions)
+    .where(
+      and(
+        eq(quizSubmissions.rewardPending, true),
+        eq(quizSubmissions.rewardClaimed, false),
+        isNull(quizSubmissions.txHash),
+        lt(quizSubmissions.submittedAt, cutoff),
+      ),
+    )
+    .limit(BATCH_LIMIT);
+
+  for (const row of stalePending) {
+    await db
+      .update(quizSubmissions)
+      .set({ rewardPending: false, rewardFailed: false })
+      .where(
+        and(
+          eq(quizSubmissions.id, row.id),
+          eq(quizSubmissions.rewardPending, true),
+          eq(quizSubmissions.rewardClaimed, false),
+          isNull(quizSubmissions.txHash),
+        ),
+      );
+  }
+
+  if (stalePending.length > 0) {
+    logger.warn(
+      { count: stalePending.length, thresholdMs },
+      "Released stale pending reward submissions with NULL txHash for retry",
+    );
+  }
+
+  return stalePending.length;
+}
 
 export async function reconcilePendingRewards(): Promise<void> {
   let reconciled = 0;
@@ -142,8 +190,23 @@ export async function reconcilePendingRewards(): Promise<void> {
       logger.info({ count: badSeqPending.length }, "Released bad_seq pending submissions for retry");
     }
 
-    if (reconciled > 0 || failed > 0 || badSeqPending.length > 0) {
-      logger.info({ reconciled, failed, requeued: badSeqPending.length }, "Reconcile tick complete");
+    const staleReleased = await sweepStalePendingRewards();
+
+    if (
+      reconciled > 0 ||
+      failed > 0 ||
+      badSeqPending.length > 0 ||
+      staleReleased > 0
+    ) {
+      logger.info(
+        {
+          reconciled,
+          failed,
+          requeued: badSeqPending.length,
+          staleReleased,
+        },
+        "Reconcile tick complete",
+      );
     }
   } catch (err) {
     logger.error({ err }, "Reconcile pending rewards job failed");

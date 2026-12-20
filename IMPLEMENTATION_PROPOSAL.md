@@ -101,7 +101,7 @@ Add a background job that periodically syncs course progress from the on-chain p
 
 ---
 
-## Issue #318: Add `GET /api/v1/users/:id/public-profile` endpoint
+## Issue #318: Add `GET /api/v1/users/:id/public-profile` endpoints
 
 ### What
 

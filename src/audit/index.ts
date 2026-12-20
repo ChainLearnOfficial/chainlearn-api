@@ -35,6 +35,7 @@ export type AuditEvent =
   | "user.account_deleted"
   | "user.data_exported"
   | "user.banned"
+  | "user.unbanned"
   | "course.module.created"
   | "course.module.updated"
   | "course.module.deleted"
@@ -115,6 +116,8 @@ export interface AuditFields {
    * (#806). Also written to the indexed audit_logs.actor_id column.
    */
   actorId?: string;
+  /** When the ban being lifted was originally applied (user.unbanned). */
+  bannedAt?: string;
   /** Prior values of the fields an update changed (#806). */
   before?: Record<string, unknown>;
   /** New values of the fields an update changed (#806). */

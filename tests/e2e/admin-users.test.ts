@@ -1,9 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { buildApp } from "../../src/server.js";
 import { db } from "../../src/config/database.js";
-import { users, enrollments, courses } from "../../src/database/schema.js";
+import {
+  users,
+  enrollments,
+  courses,
+  auditLogs,
+} from "../../src/database/schema.js";
 
 describe("Admin Users API (#288)", () => {
   let app: FastifyInstance;
@@ -27,6 +32,25 @@ describe("Admin Users API (#288)", () => {
   const activityStellarAddress =
     "GACTIVITYUSER0000000000000000000000000000000000000000000";
   const activityCourseId = "c1a2d3e4-6666-4ef8-bb6d-6bb9bd380a94";
+  // Two extra admins for the #811 admin-ban test: banning one of them is
+  // allowed because the other remains alongside the acting admin.
+  const secondAdminUserId = "c1a2d3e4-7777-4ef8-bb6d-6bb9bd380a93";
+  const secondAdminStellarAddress =
+    "GSECONDADMIN000000000000000000000000000000000000000000000".slice(0, 56);
+  const thirdAdminUserId = "c1a2d3e4-8888-4ef8-bb6d-6bb9bd380a92";
+  const thirdAdminStellarAddress =
+    "GTHIRDADMIN0000000000000000000000000000000000000000000000".slice(0, 56);
+
+  const auditEntries = (event: string, userId: string) =>
+    db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.event, event),
+          sql`${auditLogs.fields}->>'userId' = ${userId}`,
+        ),
+      );
 
   beforeAll(async () => {
     app = await buildApp();
@@ -84,6 +108,24 @@ describe("Admin Users API (#288)", () => {
       .onConflictDoNothing();
 
     await db
+      .insert(users)
+      .values([
+        {
+          id: secondAdminUserId,
+          stellarAddress: secondAdminStellarAddress,
+          displayName: "Second Admin",
+          isAdmin: true,
+        },
+        {
+          id: thirdAdminUserId,
+          stellarAddress: thirdAdminStellarAddress,
+          displayName: "Third Admin",
+          isAdmin: true,
+        },
+      ])
+      .onConflictDoNothing();
+
+    await db
       .insert(courses)
       .values({
         id: activityCourseId,
@@ -108,6 +150,8 @@ describe("Admin Users API (#288)", () => {
     await db.delete(users).where(eq(users.id, activityUserId));
     await db.delete(users).where(eq(users.id, creditTargetUserId));
     await db.delete(users).where(eq(users.id, banTargetUserId));
+    await db.delete(users).where(eq(users.id, secondAdminUserId));
+    await db.delete(users).where(eq(users.id, thirdAdminUserId));
     await db.delete(users).where(eq(users.id, adminUserId));
     await db.delete(users).where(eq(users.id, nonAdminUserId));
     await app.close();
@@ -322,22 +366,174 @@ describe("Admin Users API (#288)", () => {
       expect(selfResponse.statusCode).toBe(403);
     });
 
-    // Issue #616 asks for ban/unban coverage, but no unban/reinstate
-    // entrypoint exists anywhere in the codebase (confirmed by searching
-    // the whole repo for "unban" and for any route that clears bannedAt).
-    // This test documents that gap explicitly rather than silently
-    // omitting it: it will start failing (in a good way) the moment an
-    // unban route is added, which is the signal to replace it with real
-    // coverage instead of deleting it.
-    it("has no unban/reinstate entrypoint yet (tracks the gap in #616's ban/unban scope)", async () => {
+    it("rejects a re-ban with 409 and preserves the original ban (#811)", async () => {
+      const [before] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, banTargetUserId));
+
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/users/${banTargetUserId}/ban`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+        payload: { reason: "A different reason" },
+      });
+      expect(response.statusCode).toBe(409);
+
+      const [after] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, banTargetUserId));
+      expect(after?.banReason).toBe("Terms of service violation");
+      expect(after?.bannedAt?.getTime()).toBe(before?.bannedAt?.getTime());
+    });
+
+    it("writes a user.banned audit entry (#811)", async () => {
+      const entries = await auditEntries("user.banned", banTargetUserId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.fields).toMatchObject({
+        userId: banTargetUserId,
+        actorId: adminUserId,
+        reason: "Terms of service violation",
+      });
+    });
+
+    it("unbans a user, restores their access, and audits it (#811)", async () => {
       const response = await app.inject({
         method: "POST",
         url: `/api/v1/admin/users/${banTargetUserId}/unban`,
         headers: { authorization: `Bearer ${adminToken()}` },
       });
+      expect(response.statusCode).toBe(200);
 
-      expect(response.statusCode).toBe(404);
+      const [row] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, banTargetUserId));
+      expect(row?.bannedAt).toBeNull();
+      expect(row?.banReason).toBeNull();
+
+      const userToken = app.jwt.sign({
+        sub: banTargetUserId,
+        stellarAddress: banTargetStellarAddress,
+      });
+      const selfResponse = await app.inject({
+        method: "GET",
+        url: "/api/v1/users/me",
+        headers: { authorization: `Bearer ${userToken}` },
+      });
+      expect(selfResponse.statusCode).toBe(200);
+
+      const entries = await auditEntries("user.unbanned", banTargetUserId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.fields).toMatchObject({
+        actorId: adminUserId,
+        reason: "Terms of service violation",
+      });
     });
+
+    it("returns 409 when unbanning a user who is not banned (#811)", async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/users/${banTargetUserId}/unban`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+      });
+      expect(response.statusCode).toBe(409);
+    });
+
+    it("rejects non-admin unban requests with 403", async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/users/${banTargetUserId}/unban`,
+        headers: { authorization: `Bearer ${nonAdminToken()}` },
+      });
+      expect(response.statusCode).toBe(403);
+    });
+
+    it("rejects an admin banning themselves (#811)", async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/users/${adminUserId}/ban`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+        payload: { reason: "Self-ban" },
+      });
+      expect(response.statusCode).toBe(403);
+
+      const [row] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, adminUserId));
+      expect(row?.bannedAt).toBeNull();
+    });
+
+    it("allows banning an admin while another admin besides the actor remains (#811)", async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/users/${secondAdminUserId}/ban`,
+        headers: { authorization: `Bearer ${adminToken()}` },
+        payload: { reason: "Compromised account" },
+      });
+      expect(response.statusCode).toBe(200);
+    });
+
+    it.each(["ban", "unban"])(
+      "returns 400 (not a Postgres 22P02 500) for a non-UUID id on /:id/%s (#811)",
+      async (action) => {
+        const response = await app.inject({
+          method: "POST",
+          url: `/api/v1/admin/users/not-a-uuid/${action}`,
+          headers: { authorization: `Bearer ${adminToken()}` },
+          payload: { reason: "Terms of service violation" },
+        });
+        expect(response.statusCode).toBe(400);
+      },
+    );
+  });
+
+  describe("GET /api/v1/admin/users/:id/activity param validation (#811)", () => {
+    it("returns 400 for a non-UUID id", async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/users/not-a-uuid/activity",
+        headers: { authorization: `Bearer ${adminToken()}` },
+      });
+      expect(response.statusCode).toBe(400);
+    });
+  });
+
+  describe("Credit self-targeting guard (#813)", () => {
+    it.each(["grant", "deduct"])(
+      "rejects an admin's self-%s with 403 and leaves no ledger change or audit entry",
+      async (op) => {
+        const [before] = await db
+          .select({ credits: users.credits })
+          .from(users)
+          .where(eq(users.id, adminUserId));
+
+        const response = await app.inject({
+          method: "POST",
+          url: `/api/v1/admin/users/${adminUserId}/credits/${op}`,
+          headers: { authorization: `Bearer ${adminToken()}` },
+          payload: { amount: 1, reason: "Self-service" },
+        });
+        expect(response.statusCode).toBe(403);
+        expect(JSON.parse(response.payload).message).toMatch(
+          /another admin must perform this operation/,
+        );
+
+        const [after] = await db
+          .select({ credits: users.credits })
+          .from(users)
+          .where(eq(users.id, adminUserId));
+        expect(after?.credits).toBe(before?.credits);
+
+        const entries = await auditEntries(
+          op === "grant" ? "credits.granted" : "credits.deducted",
+          adminUserId,
+        );
+        expect(entries).toHaveLength(0);
+      },
+    );
   });
 
   describe("POST /api/v1/admin/users/:id/credits/grant and /deduct (#386, #616)", () => {

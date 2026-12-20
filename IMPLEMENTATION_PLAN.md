@@ -212,10 +212,10 @@ ON DELETE CASCADE;
 
 ## Implementation Order
 
-1. **Issue #239** (Reward cache TTL) - Simplest, single line change
-2. **Issue #240** (FK cascade) - Requires migration, should be deployed early
-3. **Issue #237** (Lock TTL) - Requires checking all withLock call sites
-4. **Issue #238** (bad_seq detection) - Most complex, requires helper function
+1. **Issue #239** (Reward cache TTL) - Simplest, single line change.
+2. **Issue #240** (FK cascade) - Requires migration, should be deployed early.
+3. **Issue #237** (Lock TTL) - Requires checking all withLock call sites.
+4. **Issue #238** (bad_seq detection) - Most complex, requires helper function.
 
 ## Deployment Considerations
 

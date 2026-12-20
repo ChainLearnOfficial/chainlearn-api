@@ -65,6 +65,9 @@ export interface CompletionCertificateData {
   courseId: string;
   /** Date the course was completed, already formatted. */
   completedOn: string;
+  /** Full completion timestamp used for PDF CreationDate metadata (#862).
+   *  Falls back to the current generation timestamp when omitted. */
+  completedAt?: Date;
   /** Modules completed / total, e.g. "4 of 4". */
   modulesCompleted: string;
   /** Stellar Explorer URL for the on-chain credential, when the user has
@@ -91,7 +94,7 @@ export function renderCompletionCertificate(
         Author: "ChainLearn",
         Subject: "Course completion certificate",
         Keywords: "certificate, course completion",
-        CreationDate: new Date(data.completedOn),
+        CreationDate: data.completedAt ?? new Date(),
       },
     });
 

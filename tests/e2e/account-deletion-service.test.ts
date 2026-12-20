@@ -15,9 +15,10 @@ describe("Account deletion (#290)", () => {
   const mockUserId = "f1a2d3e4-1111-4ef8-bb6d-6bb9bd380a44";
   const mockCourseId = "f1a2d3e4-2222-4b92-b60d-8848db490a55";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
 
@@ -59,12 +60,13 @@ describe("Account deletion (#290)", () => {
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(credentials).where(eq(credentials.userId, mockUserId));
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
     await db.delete(courses).where(eq(courses.id, mockCourseId));
@@ -72,8 +74,6 @@ describe("Account deletion (#290)", () => {
   });
 
   test("sets deletedAt and clears displayName/background/learningGoal", async () => {
-    if (!infraAvailable) return;
-
     await userService.deleteAccount(mockUserId);
 
     const [row] = await db.select().from(users).where(eq(users.id, mockUserId));
@@ -84,8 +84,6 @@ describe("Account deletion (#290)", () => {
   });
 
   test("preserves credits (not part of the deletion payload)", async () => {
-    if (!infraAvailable) return;
-
     await userService.deleteAccount(mockUserId);
 
     const [row] = await db.select().from(users).where(eq(users.id, mockUserId));
@@ -93,8 +91,6 @@ describe("Account deletion (#290)", () => {
   });
 
   test("preserves enrollments — does not cascade-delete or null them out", async () => {
-    if (!infraAvailable) return;
-
     await userService.deleteAccount(mockUserId);
 
     const rows = await db
@@ -106,8 +102,6 @@ describe("Account deletion (#290)", () => {
   });
 
   test("preserves credentials — does not cascade-delete or null them out", async () => {
-    if (!infraAvailable) return;
-
     await userService.deleteAccount(mockUserId);
 
     const rows = await db
@@ -119,16 +113,12 @@ describe("Account deletion (#290)", () => {
   });
 
   test("throws NotFoundError for a non-existent user", async () => {
-    if (!infraAvailable) return;
-
     await expect(
       userService.deleteAccount("00000000-0000-0000-0000-000000000000"),
     ).rejects.toThrow();
   });
 
   test("invalidates cached profile/progress data for the deleted user", async () => {
-    if (!infraAvailable) return;
-
     const profileKey = cacheKey("user", "profile", mockUserId);
     const progressKey = cacheKey("user", "progress", mockUserId);
     await cacheSet(profileKey, { stale: true }, 300);
@@ -144,8 +134,6 @@ describe("Account deletion (#290)", () => {
   });
 
   test("is idempotent-safe to call twice without throwing on the second call's cache step", async () => {
-    if (!infraAvailable) return;
-
     await userService.deleteAccount(mockUserId);
     // Second call still finds the row (soft delete, row still exists) and
     // succeeds — deletedAt is simply overwritten with a newer timestamp.

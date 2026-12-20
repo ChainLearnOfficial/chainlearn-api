@@ -19,9 +19,10 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   const mockCourseId = "b1c2d3e4-2222-4b92-b60d-8848db490a22";
   const mockModuleId = "module-1";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       vi.clearAllMocks();
@@ -53,12 +54,13 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
         .values({ userId: mockUserId, courseId: mockCourseId })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizSubmissions).where(eq(quizSubmissions.userId, mockUserId));
     await db.delete(quizzes).where(eq(quizzes.courseId, mockCourseId));
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
@@ -87,8 +89,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   }
 
   test("retryQuiz creates a fresh quiz for the same module and marks the old submission superseded (#295)", async () => {
-    if (!infraAvailable) return;
-
     const quiz = await createSubmittedQuiz();
 
     const retried = await quizService.retryQuiz(mockUserId, quiz.id);
@@ -106,8 +106,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("retryQuiz rejects a quiz that has no submission yet (#295)", async () => {
-    if (!infraAvailable) return;
-
     const [quiz] = await db
       .insert(quizzes)
       .values({
@@ -126,8 +124,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("retryQuiz enforces a max of 3 retries per module per day (#295)", async () => {
-    if (!infraAvailable) return;
-
     const quiz = await createSubmittedQuiz();
 
     let lastQuizId = quiz.id;
@@ -146,8 +142,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("getPopularCourses returns only active courses ordered by enrollment count and respects the limit (#293)", async () => {
-    if (!infraAvailable) return;
-
     const [popularCourse] = await db
       .insert(courses)
       .values({
@@ -209,8 +203,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("getPopularCourses caches its result for the given limit (#293)", async () => {
-    if (!infraAvailable) return;
-
     await courseService.getPopularCourses(10);
     const cached = await redis.get("chainlearn:courses:popular:10");
     expect(cached).not.toBeNull();
@@ -221,8 +213,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("admin createCourse/updateCourse/deleteCourse manage courses and invalidate caches (#292)", async () => {
-    if (!infraAvailable) return;
-
     const created = await courseService.createCourse({
       title: "Admin Created Course",
       description: "created via admin endpoint",
@@ -251,8 +241,6 @@ describe("Quiz retry endpoint & course admin/popular endpoints (#292, #293, #294
   });
 
   test("enroll() skips content hash verification (no mismatch) when no on-chain contract is configured (#294)", async () => {
-    if (!infraAvailable) return;
-
     await db
       .update(courses)
       .set({ contentHash: "abc123" })

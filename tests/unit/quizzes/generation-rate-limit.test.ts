@@ -14,9 +14,10 @@ describe("Quiz generation rate limiting (#291)", () => {
   const mockModuleId = "rate-limit-module-1";
   const otherModuleId = "rate-limit-module-2";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
 
@@ -62,12 +63,13 @@ describe("Quiz generation rate limiting (#291)", () => {
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizzes).where(eq(quizzes.courseId, mockCourseId));
     await db.delete(enrollments).where(eq(enrollments.userId, mockUserId));
     await db.delete(courses).where(eq(courses.id, mockCourseId));
@@ -91,8 +93,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   }
 
   test("cache-hit reads of an existing quiz do not consume generation quota or trigger 429 (#857)", async () => {
-    if (!infraAvailable) return;
-
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR + 2; i++) {
       const quiz = await quizService.generateQuiz(mockUserId, {
         courseId: mockCourseId,
@@ -103,8 +103,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test(`allows up to ${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR} generations per user per module per hour`, async () => {
-    if (!infraAvailable) return;
-
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
       const quiz = await generateFreshQuiz(mockUserId, mockModuleId);
       expect(quiz.moduleId).toBe(mockModuleId);
@@ -112,8 +110,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test(`rejects the (${MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR + 1})th generation with RateLimitError carrying a positive retryAfterSeconds`, async () => {
-    if (!infraAvailable) return;
-
     for (let i = 0; i < MAX_QUIZ_GENERATIONS_PER_MODULE_PER_HOUR; i++) {
       await generateFreshQuiz(mockUserId, mockModuleId);
     }
@@ -135,8 +131,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test("rate limit is scoped per module — a different module for the same user is unaffected", async () => {
-    if (!infraAvailable) return;
-
     await db
       .insert(users)
       .values({
@@ -185,8 +179,6 @@ describe("Quiz generation rate limiting (#291)", () => {
   });
 
   test("rate limit is scoped per user — a different user for the same module is unaffected", async () => {
-    if (!infraAvailable) return;
-
     await db
       .insert(users)
       .values({

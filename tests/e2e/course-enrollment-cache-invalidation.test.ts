@@ -21,9 +21,10 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
   const userId = "f5555555-1111-4ef8-bb6d-6bb9bd380a11";
   const courseId = "f5555555-2222-4b92-b60d-8848db490a22";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       vi.clearAllMocks();
@@ -48,20 +49,19 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(enrollments).where(eq(enrollments.userId, userId));
     await db.delete(courses).where(eq(courses.id, courseId));
     await db.delete(users).where(eq(users.id, userId));
   });
 
   test("listCourses already caches enrolledCount and enroll() already invalidates it", async () => {
-    if (!infraAvailable) return;
-
     const before = await courseService.listCourses(null, { page: 1, limit: 20 });
     expect(before.courses.find((c) => c.id === courseId)?.enrolledCount).toBe(0);
 
@@ -72,8 +72,6 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
   });
 
   test("getCourseDetail already caches enrolledCount and enroll() already invalidates it", async () => {
-    if (!infraAvailable) return;
-
     const before = await courseService.getCourseDetail(courseId, null);
     expect(before.enrolledCount).toBe(0);
 
@@ -84,8 +82,6 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
   });
 
   test("getPopularCourses's cached enrolledCount is invalidated by enroll() (the real #285 gap)", async () => {
-    if (!infraAvailable) return;
-
     // Populate the popular-courses cache with the pre-enrollment count.
     const before = await courseService.getPopularCourses(20);
     expect(before.find((c) => c.id === courseId)?.enrolledCount).toBe(0);
@@ -103,8 +99,6 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
   });
 
   test("getPopularCourses invalidation covers every cached limit, not just one", async () => {
-    if (!infraAvailable) return;
-
     await courseService.getPopularCourses(10);
     await courseService.getPopularCourses(50);
     expect(await redis.get(cacheKey("courses", "popular", 10))).not.toBeNull();
@@ -117,8 +111,6 @@ describe("Course enrollment count caching & invalidation (#285)", () => {
   });
 
   test("courses:stats cache is invalidated by enroll() (pre-existing behavior, still correct)", async () => {
-    if (!infraAvailable) return;
-
     await courseService.getStats();
     expect(await redis.get(cacheKey("courses", "stats"))).not.toBeNull();
 

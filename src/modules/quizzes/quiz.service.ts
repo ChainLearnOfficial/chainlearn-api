@@ -124,6 +124,9 @@ export class QuizService {
       return await withLock(lockKey, async () => {
         // Check for existing quiz for this user/module before consuming
         // rate-limit quota (#857), so cache-hit reads never burn credits.
+        // Order newest-first (#863) so after retryQuiz, generateQuiz
+        // deterministically returns the newly generated quiz rather than the
+        // pre-retry, already-submitted row.
         const existing = await db.query.quizzes.findFirst({
           where: and(
             eq(quizzes.courseId, data.courseId),
@@ -131,6 +134,7 @@ export class QuizService {
             eq(quizzes.generatedFor, userId),
             isNull(quizzes.archivedAt),
           ),
+          orderBy: [desc(quizzes.createdAt), desc(quizzes.id)],
         });
 
         if (existing) {
@@ -193,6 +197,7 @@ export class QuizService {
               eq(quizzes.generatedFor, userId),
               isNull(quizzes.archivedAt),
             ),
+            orderBy: [desc(quizzes.createdAt), desc(quizzes.id)],
           });
           if (existing) {
             const questions = existing.questions as StoredQuestion[];

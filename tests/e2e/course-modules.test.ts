@@ -31,9 +31,10 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
   const stellarAddress = "GMODULESTEST0000000000000000000000000000000000000000A";
   const otherStellarAddress = "GMODULESTEST0000000000000000000000000000000000000000B";
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     try {
       await redis.flushdb();
       vi.clearAllMocks();
@@ -62,12 +63,13 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
         .values({ userId, courseId })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(quizSubmissions).where(eq(quizSubmissions.userId, userId));
     await db.delete(quizzes).where(eq(quizzes.courseId, courseId));
     await db.delete(enrollments).where(eq(enrollments.userId, userId));
@@ -93,7 +95,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
 
   describe("courseService.getCourseModules", () => {
     test("throws ForbiddenError for a user who is not enrolled", async () => {
-      if (!infraAvailable) return;
       await insertQuiz("module-1");
 
       await expect(
@@ -102,14 +103,12 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("throws NotFoundError for a non-existent course", async () => {
-      if (!infraAvailable) return;
       await expect(
         courseService.getCourseModules(userId, "00000000-0000-0000-0000-000000000000"),
       ).rejects.toThrow(NotFoundError);
     });
 
     test("returns modules in order with completed:false when nothing submitted", async () => {
-      if (!infraAvailable) return;
       await insertQuiz("module-a");
       await insertQuiz("module-b");
 
@@ -121,7 +120,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("marks a module completed once its quiz has a submission", async () => {
-      if (!infraAvailable) return;
       const quiz = await insertQuiz("module-1");
       await quizService.submitQuiz(userId, quiz.id, {
         answers: [{ questionId: "q1", selectedIndex: 1 }],
@@ -133,7 +131,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("a failed (but submitted) quiz still counts as completed — completion is about submission, not passing", async () => {
-      if (!infraAvailable) return;
       const quiz = await insertQuiz("module-1");
       // Wrong answer — a fail, but still a submission.
       await quizService.submitQuiz(userId, quiz.id, {
@@ -146,7 +143,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("a superseded submission (from a retry) does not count as completed", async () => {
-      if (!infraAvailable) return;
       const quiz = await insertQuiz("module-1");
       await quizService.submitQuiz(userId, quiz.id, {
         answers: [{ questionId: "q1", selectedIndex: 1 }],
@@ -166,7 +162,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("result is cached under a user+course-scoped key", async () => {
-      if (!infraAvailable) return;
       await insertQuiz("module-1");
 
       await courseService.getCourseModules(userId, courseId);
@@ -180,7 +175,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("submitting a quiz invalidates the cached modules view for that user+course", async () => {
-      if (!infraAvailable) return;
       const quiz = await insertQuiz("module-1");
 
       // Populate the cache with the pre-submission (completed:false) state.
@@ -206,13 +200,11 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     let app: FastifyInstance;
 
     beforeAll(async () => {
-      if (!infraAvailable) return;
       app = await buildApp();
       await app.ready();
     });
 
     afterAll(async () => {
-      if (!infraAvailable) return;
       await app.close();
     });
 
@@ -221,7 +213,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     }
 
     test("rejects unauthenticated requests with 401", async () => {
-      if (!infraAvailable) return;
       const res = await app.inject({
         method: "GET",
         url: `/api/v1/courses/${courseId}/modules`,
@@ -230,7 +221,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("rejects a non-enrolled authenticated user with 403", async () => {
-      if (!infraAvailable) return;
       await insertQuiz("module-1");
       const token = tokenFor(otherUserId, otherStellarAddress);
 
@@ -244,7 +234,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("returns 400 for a malformed course ID", async () => {
-      if (!infraAvailable) return;
       const token = tokenFor(userId, stellarAddress);
 
       const res = await app.inject({
@@ -257,7 +246,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("returns 404 for a non-existent course", async () => {
-      if (!infraAvailable) return;
       const token = tokenFor(userId, stellarAddress);
 
       const res = await app.inject({
@@ -270,7 +258,6 @@ describe("GET /api/v1/courses/:id/modules (#286)", () => {
     });
 
     test("returns 200 with modules for an enrolled user", async () => {
-      if (!infraAvailable) return;
       await insertQuiz("module-1");
       await insertQuiz("module-2");
       const token = tokenFor(userId, stellarAddress);

@@ -34,9 +34,10 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   const userBId = "d9999999-1111-4ef8-bb6d-6bb9bd380a02";
   const userIds = [userAId, userBId];
 
-  let infraAvailable = true;
+  let setupSucceeded = false;
 
-  beforeEach(async () => {
+  beforeEach(async (ctx) => {
+    setupSucceeded = true;
     courseId = randomUUID();
     try {
       await redis.flushdb();
@@ -60,12 +61,13 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
         })
         .onConflictDoNothing();
     } catch {
-      infraAvailable = false;
+      setupSucceeded = false;
+      ctx.skip();
     }
   });
 
   afterEach(async () => {
-    if (!infraAvailable) return;
+    if (!setupSucceeded) return;
     await db.delete(enrollmentWaitlist).where(eq(enrollmentWaitlist.courseId, courseId));
     await db.delete(enrollments).where(eq(enrollments.courseId, courseId));
     await db.delete(courses).where(eq(courses.id, courseId));
@@ -73,14 +75,12 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   });
 
   test("throws NotFoundError dropping an enrollment that doesn't exist", async () => {
-    if (!infraAvailable) return;
     await expect(courseService.dropEnrollment(userAId, courseId)).rejects.toThrow(
       NotFoundError,
     );
   });
 
   test("deletes the enrollment row", async () => {
-    if (!infraAvailable) return;
     await db.insert(enrollments).values({ userId: userAId, courseId }).onConflictDoNothing();
 
     await courseService.dropEnrollment(userAId, courseId);
@@ -93,7 +93,6 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   });
 
   test("identifies the waitlist head via WaitlistService and records it in the audit log", async () => {
-    if (!infraAvailable) return;
     await db.insert(enrollments).values({ userId: userAId, courseId }).onConflictDoNothing();
     await waitlistService.joinWaitlist(userBId, courseId);
 
@@ -123,7 +122,6 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   });
 
   test("does not throw and records nothing when the waitlist is empty", async () => {
-    if (!infraAvailable) return;
     await db.insert(enrollments).values({ userId: userAId, courseId }).onConflictDoNothing();
 
     await expect(courseService.dropEnrollment(userAId, courseId)).resolves.toBeUndefined();
@@ -141,7 +139,6 @@ describe("CourseService.dropEnrollment + waitlist notification gap-fill (#310)",
   });
 
   test("enrolling removes the user from the waitlist (WaitlistService.removeFromWaitlist, called by enroll())", async () => {
-    if (!infraAvailable) return;
     await waitlistService.joinWaitlist(userAId, courseId);
 
     await courseService.enroll(userAId, courseId);

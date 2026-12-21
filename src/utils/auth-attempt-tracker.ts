@@ -5,29 +5,36 @@ import { auditLog } from "../audit/index.js";
 /**
  * Per-account auth failure tracking and escalating lockout (#488).
  *
- * `authRateLimit` (src/middleware/rate-limit.ts) already bounds requests per
- * *source IP* — this is the per-*account* complement, so an attacker
- * spreading attempts across many IPs against one stellarAddress still hits
- * a wall. Redis key pattern: auth:attempts:{stellarAddress}:count /
- * :lockout, per the issue's own suggestion, using INCR + EXPIRE for a
- * sliding window rather than a fixed counter that never resets.
+ * Uses a Redis sorted-set of failure timestamps for a genuine sliding window:
+ * only failures within the most recent FAILURE_WINDOW_SECONDS count toward the
+ * threshold.  Escalation level is stored in a separate key so that pacing
+ * failures across window boundaries still increases lockout duration.
  */
 
 const ATTEMPTS_PREFIX = "auth:attempts:";
-/** Sliding window a failure count accumulates within before expiring on its own. */
+/** Sliding window a failure count accumulates within. */
 const FAILURE_WINDOW_SECONDS = 15 * 60;
 /** Failures allowed within the window before the first lockout kicks in. */
 const MAX_ATTEMPTS_BEFORE_LOCKOUT = 5;
-/** Lockout duration doubles per failure past the threshold (progressive delay). */
+/** Lockout duration doubles per escalation level, capped at MAX_LOCKOUT_SECONDS. */
 const BASE_LOCKOUT_SECONDS = 30;
 const MAX_LOCKOUT_SECONDS = 15 * 60;
+/**
+ * How long the escalation level survives without new failures.  Set longer than
+ * the failure window so that pacing attacks across windows still escalate.
+ */
+const ESCALATION_TTL_SECONDS = FAILURE_WINDOW_SECONDS * 4;
 
-function countKey(stellarAddress: string): string {
-  return `${ATTEMPTS_PREFIX}${stellarAddress}:count`;
+function failuresKey(stellarAddress: string): string {
+  return `${ATTEMPTS_PREFIX}${stellarAddress}:failures`;
 }
 
 function lockoutKey(stellarAddress: string): string {
   return `${ATTEMPTS_PREFIX}${stellarAddress}:lockout`;
+}
+
+function escalationKey(stellarAddress: string): string {
+  return `${ATTEMPTS_PREFIX}${stellarAddress}:escalation`;
 }
 
 export interface LockoutStatus {
@@ -45,37 +52,52 @@ export async function checkAuthLockout(stellarAddress: string): Promise<LockoutS
 }
 
 /**
- * Record a failed auth attempt for an address. Once the count within the
- * sliding window reaches MAX_ATTEMPTS_BEFORE_LOCKOUT, sets (or extends) a
- * lockout whose duration doubles for each failure past the threshold, capped
- * at MAX_LOCKOUT_SECONDS, and writes an audit log entry.
+ * Record a failed auth attempt for an address.  Failures are tracked in a
+ * sorted set keyed by timestamp so that the window genuinely slides.  Once the
+ * count within the window reaches MAX_ATTEMPTS_BEFORE_LOCKOUT, an escalating
+ * lockout is applied.  The escalation level persists independently so that it
+ * accumulates even when failures are spread across multiple windows.
  */
 export async function recordAuthFailure(
   stellarAddress: string,
   context?: Record<string, unknown>,
 ): Promise<number> {
-  const key = countKey(stellarAddress);
-  const count = await redis.incr(key);
-  if (count === 1) {
-    await redis.expire(key, FAILURE_WINDOW_SECONDS);
-  }
+  const fKey = failuresKey(stellarAddress);
+  const now = Date.now();
+  const windowStart = now - FAILURE_WINDOW_SECONDS * 1000;
+
+  // Add the current failure, prune entries outside the window, count, and
+  // refresh the key's TTL — all in one round-trip.
+  const pipeline = redis.pipeline();
+  pipeline.zremrangebyscore(fKey, "-inf", windowStart);
+  pipeline.zadd(fKey, now, `${now}:${Math.random().toString(36).slice(2, 8)}`);
+  pipeline.zcard(fKey);
+  pipeline.expire(fKey, FAILURE_WINDOW_SECONDS);
+  const results = await pipeline.exec();
+
+  // zcard result is the third command (index 2).
+  const count = (results?.[2]?.[1] as number) ?? 0;
 
   if (count >= MAX_ATTEMPTS_BEFORE_LOCKOUT) {
-    const excessAttempts = count - MAX_ATTEMPTS_BEFORE_LOCKOUT;
+    const eKey = escalationKey(stellarAddress);
+    const escalation = await redis.incr(eKey);
+    await redis.expire(eKey, ESCALATION_TTL_SECONDS);
+
     const lockoutSeconds = Math.min(
-      BASE_LOCKOUT_SECONDS * 2 ** excessAttempts,
+      BASE_LOCKOUT_SECONDS * 2 ** (escalation - 1),
       MAX_LOCKOUT_SECONDS,
     );
     await redis.setex(lockoutKey(stellarAddress), lockoutSeconds, "1");
 
     logger.warn(
-      { stellarAddress, failedAttempts: count, lockoutSeconds, ...context },
+      { stellarAddress, failedAttempts: count, lockoutSeconds, escalation, ...context },
       "Auth lockout triggered after repeated failed attempts",
     );
     await auditLog("auth.lockout_triggered", {
       stellarAddress,
       failedAttempts: count,
       lockoutSeconds,
+      escalation,
       ...context,
     });
   }
@@ -83,7 +105,11 @@ export async function recordAuthFailure(
   return count;
 }
 
-/** Clear an address's failure count and any active lockout, on successful auth. */
+/** Clear an address's failure state and any active lockout, on successful auth. */
 export async function clearAuthFailures(stellarAddress: string): Promise<void> {
-  await redis.del(countKey(stellarAddress), lockoutKey(stellarAddress));
+  await redis.del(
+    failuresKey(stellarAddress),
+    lockoutKey(stellarAddress),
+    escalationKey(stellarAddress),
+  );
 }

@@ -46,7 +46,10 @@ import {
   stopWebhookRetryProcessor,
 } from "./jobs/process-webhook-retries.js";
 import { processRewardClaim } from "./modules/rewards/reward.service.js";
-import { warmCourseCache } from "./cache/warmer.js";
+import {
+  warmCourseCache,
+  COURSE_CACHE_WARM_INTERVAL_MS,
+} from "./cache/warmer.js";
 import { runWithRequestContext } from "./utils/request-context.js";
 import { resolveSafeStaticPath } from "./utils/safe-static-path.js";
 import { checkServiceHealth } from "./utils/service-health.js";
@@ -469,7 +472,7 @@ async function start() {
       async () => {
         await warmCourseCache();
       },
-      5 * 60 * 1000,
+      COURSE_CACHE_WARM_INTERVAL_MS,
     );
   } catch (error) {
     logger.error({ error }, "Cache warmer initialization failed");
@@ -491,7 +494,7 @@ async function start() {
     forceExit.unref();
 
     logger.info({ signal }, "Received shutdown signal");
-    stopRetryProcessor();
+    await stopRetryProcessor(SHUTDOWN_TIMEOUT_MS / 2);
     stopIdempotencyCleanup();
     stopNotificationCleanup();
     stopReconciliationJob();

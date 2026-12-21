@@ -20,7 +20,7 @@ This document outlines the implementation approach for fixing four medium-priori
 
 ### Issue #239: Reward history cache TTL only 30s
 
-**Problem**: At `src/modules/rewards/reward.service.ts:485`, reward history cache TTL is only 30 seconds despite reward history only changing on rare claim events (compared to user profile cache at 300 seconds).
+**Problem**: At `src/modules/rewards/reward.service.ts:485`, reward history cache TTL is only 30 seconds despite reward history only changing on rare claim events (compared to user profile cache at 300 seconds i.e 5 mins).
 
 **Impact**: Cache almost never hits, unnecessary database queries, poor performance.
 

@@ -38,6 +38,10 @@ import {
   stopNotificationCleanup,
 } from "./jobs/cleanup-notifications.js";
 import {
+  startSessionCleanup,
+  stopSessionCleanup,
+} from "./jobs/cleanup-sessions.js";
+import {
   startReconciliationJob,
   stopReconciliationJob,
 } from "./jobs/reconcile-pending-rewards.js";
@@ -456,6 +460,7 @@ async function start() {
   startRetryProcessor(processRetryJob);
   startIdempotencyCleanup();
   startNotificationCleanup();
+  startSessionCleanup();
   startReconciliationJob();
   startWebhookRetryProcessor();
   // Re-enqueue any reward claims dropped during a Redis restart (#208).
@@ -494,6 +499,7 @@ async function start() {
     stopRetryProcessor();
     stopIdempotencyCleanup();
     stopNotificationCleanup();
+    stopSessionCleanup();
     stopReconciliationJob();
     stopWebhookRetryProcessor();
     if (cacheWarmInterval) {

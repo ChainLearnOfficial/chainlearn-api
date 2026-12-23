@@ -569,9 +569,19 @@ export const sessions = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    // The JWT's `jti` claim. Unique so authGuard can upsert the same row on
-    // every request from the same token instead of inserting a new one.
+    // The JWT's `jti` claim — always the newest jti of the session's refresh
+    // chain (moved forward on every refresh, #818) so revokeSession
+    // blacklists the token actually in circulation. Unique so authGuard's
+    // throttled tracking upsert lands on the existing row instead of
+    // inserting a new one.
     tokenId: varchar("token_id", { length: 64 }).notNull(),
+    // The refresh-token rotation family minted alongside this session's JWT
+    // at login time (#814). Stored so revokeSession can call
+    // revokeRefreshFamily and invalidate the whole refresh chain, not just
+    // the current access token. Nullable: rows created before this column
+    // was added have no family to revoke and must not crash. Unique (nulls
+    // exempt) so one login/refresh chain collapses to exactly one row (#818).
+    familyId: varchar("family_id", { length: 64 }),
     deviceInfo: text("device_info"),
     ipAddress: varchar("ip_address", { length: 45 }),
     lastActive: timestamp("last_active", { withTimezone: true })
@@ -588,6 +598,8 @@ export const sessions = pgTable(
   (table) => [
     uniqueIndex("idx_sessions_token_id").on(table.tokenId),
     index("idx_sessions_user_revoked").on(table.userId, table.revokedAt),
+    uniqueIndex("idx_sessions_family_id").on(table.familyId),
+    index("idx_sessions_user_family_id").on(table.userId, table.familyId),
   ]
 );
 

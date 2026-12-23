@@ -221,9 +221,6 @@ export class AdminUsersService {
       throw new ConflictError("User is not banned");
     }
 
-   * @param actorId The admin issuing the ban, recorded for the audit trail (#806).
-   */
-  async banUser(userId: string, reason: string, actorId: string): Promise<void> {
     const [updated] = await db
       .update(users)
       .set({ bannedAt: null, banReason: null, updatedAt: new Date() })
@@ -265,9 +262,6 @@ export class AdminUsersService {
         `Admins cannot ${operation} credits on their own account; another admin must perform this operation`,
       );
     }
-
-    await auditLog("user.banned", { userId, reason, actorId });
-    logger.info({ userId, actorId, reason }, "User banned by admin");
   }
 
   /**

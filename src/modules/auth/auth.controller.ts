@@ -150,13 +150,24 @@ export class AuthController {
       throw new ForbiddenError("Account is banned");
     }
 
+    const jti = crypto.randomUUID();
     const token = request.server.jwt.sign(
       {
         sub: record.userId,
         stellarAddress: record.stellarAddress,
-        jti: crypto.randomUUID(),
+        jti,
       },
       { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
+    );
+
+    // Keep the login-time session row pointing at the jti we just minted so
+    // one refresh chain stays a single row (#818) and revokeSession still
+    // blacklists the token actually in circulation. Best-effort.
+    await sessionService.refreshSession(
+      record.familyId,
+      jti,
+      (request.headers["user-agent"] as string) ?? null,
+      request.ip ?? null,
     );
 
     reply.send({

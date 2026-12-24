@@ -66,11 +66,6 @@ export class AdminUsersController {
     const { id } = request.params;
     const actorId = (request as AuthenticatedRequest).authUser.id;
     await adminUsersService.unbanUser(id, actorId);
-    await adminUsersService.banUser(
-      id,
-      reason,
-      (request as AuthenticatedRequest).authUser.id,
-    );
 
     reply.send({ success: true, message: "User unbanned successfully" });
   }

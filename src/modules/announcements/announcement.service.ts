@@ -145,7 +145,6 @@ export class AnnouncementService {
   }
 
   /** Updates never trigger notification fan-out — see fanOut(). */
-  async update(id: string, data: UpdateAnnouncementBody): Promise<Announcement> {
   async update(
     id: string,
     data: UpdateAnnouncementBody,

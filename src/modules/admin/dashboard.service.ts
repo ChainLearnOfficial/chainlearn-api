@@ -60,7 +60,7 @@ export class DashboardService {
       [totalEnrollmentsResult],
       [enrollThisWeekResult],
       [enrollPrevWeekResult],
-      [submissionStats],
+      [enrollmentCompletionStats],
       [totalCredentialsResult],
       [rewardsResult],
     ] = await Promise.all([
@@ -104,9 +104,9 @@ export class DashboardService {
       db
         .select({
           total: count(),
-          graded: sql<number>`COUNT(${quizSubmissions.score})`,
+          completed: sql<number>`COUNT(${enrollments.completedAt})`,
         })
-        .from(quizSubmissions),
+        .from(enrollments),
       db
         .select({ value: count() })
         .from(credentials)
@@ -119,8 +119,8 @@ export class DashboardService {
         .where(eq(quizSubmissions.rewardClaimed, true)),
     ]);
 
-    const totalSubmissions = submissionStats?.total ?? 0;
-    const gradedSubmissions = Number(submissionStats?.graded ?? 0);
+    const totalEnrollmentsForRate = enrollmentCompletionStats?.total ?? 0;
+    const completedEnrollments = Number(enrollmentCompletionStats?.completed ?? 0);
 
     const stats: AdminDashboardStats = {
       totalUsers: totalUsersResult?.value ?? 0,
@@ -129,9 +129,9 @@ export class DashboardService {
       newUsersThisMonth: newThisMonthResult?.value ?? 0,
       totalEnrollments: totalEnrollmentsResult?.value ?? 0,
       quizCompletionRate:
-        totalSubmissions === 0
+        totalEnrollmentsForRate === 0
           ? 0
-          : Number(((gradedSubmissions / totalSubmissions) * 100).toFixed(2)),
+          : Number(((completedEnrollments / totalEnrollmentsForRate) * 100).toFixed(2)),
       totalCredentials: totalCredentialsResult?.value ?? 0,
       totalRewardsClaimed: Number(rewardsResult?.value ?? 0),
       trends: {

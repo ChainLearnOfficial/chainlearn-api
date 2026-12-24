@@ -28,6 +28,7 @@ import {
 import { withLock } from "../../utils/lock.js";
 import { logger } from "../../utils/logger.js";
 import { getOnChainContentHash } from "../../stellar/progress-tracker.js";
+import { COURSE_LISTING_CACHE_TTL_SECONDS } from "../../cache/warmer.js";
 import { checkAccessibility } from "./accessibility.js";
 import { PASSING_PERCENTAGE } from "../quizzes/quiz.types.js";
 import { auditLog } from "../../audit/index.js";
@@ -264,7 +265,7 @@ export class CourseService {
 
       cachedData = { courses: mappedCourses, total: totalResult.value };
 
-      await cacheSet(cacheKeyString, cachedData, 30);
+      await cacheSet(cacheKeyString, cachedData, COURSE_LISTING_CACHE_TTL_SECONDS);
     }
 
     const finalCourses: CourseSummary[] = cachedData.courses.map((course) => ({

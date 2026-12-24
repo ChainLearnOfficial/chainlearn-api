@@ -8,6 +8,7 @@ import {
   revokeRefreshFamily,
 } from "./refresh-token.service.js";
 import { redis } from "../../config/redis.js";
+import { revokeRefreshFamily } from "./refresh-token.service.js";
 import { logger } from "../../utils/logger.js";
 
 // Must cover the longest a session's JWT can still be valid, so a revoked

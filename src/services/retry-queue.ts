@@ -110,6 +110,7 @@ export async function requeueReward(job: RetryJob): Promise<void> {
 let processorRunning = false;
 let processorTimer: ReturnType<typeof setTimeout> | null = null;
 let processorGeneration = 0;
+let activeBatchPromise: Promise<void> | null = null;
 
 export async function startRetryProcessor(
   processFn: (job: RetryJob) => Promise<boolean>
@@ -125,7 +126,7 @@ export async function startRetryProcessor(
       const jobs = await dequeueReadyBatch(BATCH_SIZE);
       batchWasFull = jobs.length === BATCH_SIZE;
 
-      await Promise.allSettled(
+      const batchPromise = Promise.allSettled(
         jobs.map(async (job) => {
           try {
             const success = await processFn(job);
@@ -140,7 +141,16 @@ export async function startRetryProcessor(
             await requeueReward(job);
           }
         })
-      );
+      ).then(() => undefined);
+
+      activeBatchPromise = batchPromise;
+      try {
+        await batchPromise;
+      } finally {
+        if (activeBatchPromise === batchPromise) {
+          activeBatchPromise = null;
+        }
+      }
     } catch (err) {
       logger.error({ err }, "Retry processor tick failed");
     }
@@ -155,13 +165,38 @@ export async function startRetryProcessor(
   logger.info("Retry processor started");
 }
 
-export function stopRetryProcessor(): void {
+export async function stopRetryProcessor(timeoutMs = 5_000): Promise<void> {
   processorRunning = false;
   processorGeneration++;
   if (processorTimer) {
     clearTimeout(processorTimer);
     processorTimer = null;
   }
+
+  const inFlight = activeBatchPromise;
+  if (inFlight) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const result = await Promise.race([
+        inFlight.then(() => "drained" as const),
+        new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (result === "timeout") {
+        logger.warn(
+          { timeoutMs },
+          "Retry processor shutdown timed out waiting for in-flight batch"
+        );
+      }
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   logger.info("Retry processor stopped");
 }
 

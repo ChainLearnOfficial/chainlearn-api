@@ -13,6 +13,13 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 // ─── In-memory Redis stub ───────────────────────────────────────────────────
 const store = new Map<string, string>();
+ */
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+// ─── In-memory Redis stub ───────────────────────────────────────────────────
+
+const store = new Map<string, string>();
+
 vi.mock("../../src/config/redis.js", () => ({
   redis: {
     setex: vi.fn(async (key: string, _ttl: number, value: string) => {
@@ -76,6 +83,20 @@ const TOKEN_ID = "jti-aaa-111";
 let sessionFamilyId: string | null = null;
 // tokenId moves forward when refreshSession's UPDATE persists a new jti
 let sessionTokenId = TOKEN_ID;
+
+vi.mock("../../src/utils/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+// ─── DB stub — returns a session row for the known sessionId ────────────────
+
+const SESSION_ID = "session-aaa-111";
+const USER_ID = "11111111-1111-4111-8111-111111111111";
+const TOKEN_ID = "jti-aaa-111";
+
+// familyId is set after the refresh token is issued in each test
+let sessionFamilyId: string | null = null;
+
 vi.mock("../../src/config/database.js", () => ({
   db: {
     select: vi.fn().mockReturnValue({
@@ -85,6 +106,7 @@ vi.mock("../../src/config/database.js", () => ({
             id: SESSION_ID,
             userId: USER_ID,
             tokenId: sessionTokenId,
+            tokenId: TOKEN_ID,
             familyId: sessionFamilyId,
             revokedAt: null,
             deviceInfo: null,
@@ -101,6 +123,8 @@ vi.mock("../../src/config/database.js", () => ({
           sessionTokenId = patch.tokenId;
         }
         return { where: vi.fn().mockResolvedValue(undefined) };
+      set: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue(undefined),
       }),
     }),
     insert: vi.fn().mockReturnValue({
@@ -111,6 +135,9 @@ vi.mock("../../src/config/database.js", () => ({
   },
 }));
 // ─── Import after mocks are registered ──────────────────────────────────────
+
+// ─── Import after mocks are registered ──────────────────────────────────────
+
 import {
   issueRefreshToken,
   rotateRefreshToken,
@@ -127,6 +154,19 @@ describe("session revocation also revokes the refresh-token family (#814)", () =
     vi.clearAllMocks();
     sessionService = new SessionService();
   });
+
+const STELLAR_ADDRESS = "GREVOKETEST0000000000000000000000000000000000000000000";
+
+describe("session revocation also revokes the refresh-token family (#814)", () => {
+  let sessionService: SessionService;
+
+  beforeEach(() => {
+    store.clear();
+    sessionFamilyId = null;
+    vi.clearAllMocks();
+    sessionService = new SessionService();
+  });
+
   it("revokeSession revokes the refresh family so rotation is rejected afterwards", async () => {
     // Issue a refresh token for this session (simulates login).
     const issued = await issueRefreshToken(USER_ID, STELLAR_ADDRESS);
@@ -134,12 +174,17 @@ describe("session revocation also revokes the refresh-token family (#814)", () =
     sessionFamilyId = issued.familyId;
     // Revoke the session — this should also burn the refresh family.
     await sessionService.revokeSession(USER_ID, SESSION_ID);
+
+    // Revoke the session — this should also burn the refresh family.
+    await sessionService.revokeSession(USER_ID, SESSION_ID);
+
     // Attempting to rotate the refresh token that was live at revocation time
     // must now fail with an UnauthorizedError.
     await expect(rotateRefreshToken(issued.token)).rejects.toBeInstanceOf(
       UnauthorizedError,
     );
   });
+
   it("revokeSession with null familyId does not throw (pre-migration sessions)", async () => {
     // sessionFamilyId remains null — simulates a row created before the
     // family_id column existed.
@@ -147,6 +192,7 @@ describe("session revocation also revokes the refresh-token family (#814)", () =
       sessionService.revokeSession(USER_ID, SESSION_ID),
     ).resolves.toBeUndefined();
   });
+
   it("revoked session's rotated token also fails after revocation", async () => {
     // Issue and rotate once so we have a second-generation token.
     const gen1 = await issueRefreshToken(USER_ID, STELLAR_ADDRESS);
@@ -155,6 +201,13 @@ describe("session revocation also revokes the refresh-token family (#814)", () =
     sessionFamilyId = gen2.familyId;
     // Revoke the session while gen2 is the active token.
     await sessionService.revokeSession(USER_ID, SESSION_ID);
+
+    // Store gen2's familyId (same family as gen1) on the session.
+    sessionFamilyId = gen2.familyId;
+
+    // Revoke the session while gen2 is the active token.
+    await sessionService.revokeSession(USER_ID, SESSION_ID);
+
     // gen2 must no longer be rotatable.
     await expect(rotateRefreshToken(gen2.token)).rejects.toBeInstanceOf(
       UnauthorizedError,

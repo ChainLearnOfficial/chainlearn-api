@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { buildApp } from "../../src/server.js";
 import { db } from "../../src/config/database.js";
 import { users, webhooks, webhookAttempts } from "../../src/database/schema.js";
@@ -8,16 +9,32 @@ import { users, webhooks, webhookAttempts } from "../../src/database/schema.js";
 describe("Admin Webhook Management API (#615)", () => {
   let app: FastifyInstance;
 
-  const adminUserId = "f1a2d3e4-1111-4ef8-bb6d-6bb9bd380d99";
+  const adminUserId = crypto.randomUUID();
   const adminStellarAddress =
-    "GWEBHOOKADMIN0000000000000000000000000000000000000000000";
-  const nonAdminUserId = "f1a2d3e4-2222-4ef8-bb6d-6bb9bd380d98";
+    `GWEBHOOKADMIN${crypto.randomBytes(20).toString("hex").toUpperCase()}`.slice(0, 56);
+  const nonAdminUserId = crypto.randomUUID();
   const nonAdminStellarAddress =
-    "GWEBHOOKNONADMIN0000000000000000000000000000000000000000";
+    `GWEBHOOKNONADMIN${crypto.randomBytes(20).toString("hex").toUpperCase()}`.slice(0, 56);
+  const preExistingWebhookIds = new Set<string>();
+
+  async function deleteCreatedWebhooks() {
+    const rows = await db.select({ id: webhooks.id }).from(webhooks);
+    const toDelete = rows
+      .map((r) => r.id)
+      .filter((id) => !preExistingWebhookIds.has(id));
+    if (toDelete.length > 0) {
+      await db.delete(webhooks).where(inArray(webhooks.id, toDelete));
+    }
+  }
 
   beforeAll(async () => {
     app = await buildApp();
     await app.ready();
+
+    const existing = await db.select({ id: webhooks.id }).from(webhooks);
+    for (const row of existing) {
+      preExistingWebhookIds.add(row.id);
+    }
 
     await db
       .insert(users)
@@ -26,8 +43,7 @@ describe("Admin Webhook Management API (#615)", () => {
         stellarAddress: adminStellarAddress,
         displayName: "Webhook Admin",
         isAdmin: true,
-      })
-      .onConflictDoNothing();
+      });
 
     await db
       .insert(users)
@@ -36,21 +52,21 @@ describe("Admin Webhook Management API (#615)", () => {
         stellarAddress: nonAdminStellarAddress,
         displayName: "Webhook Non-Admin",
         isAdmin: false,
-      })
-      .onConflictDoNothing();
+      });
   });
 
   afterAll(async () => {
+    await deleteCreatedWebhooks();
     await db.delete(users).where(eq(users.id, adminUserId));
     await db.delete(users).where(eq(users.id, nonAdminUserId));
     await app.close();
   });
 
   // Every webhook this file creates is cleared before each test (cascades
-  // to webhookAttempts via onDelete: "cascade"), so list/pagination/stats
-  // assertions never see leftovers from a previous test.
+  // to webhookAttempts via onDelete: "cascade"), scoped to rows created by
+  // this suite so pre-existing webhooks are never touched.
   beforeEach(async () => {
-    await db.delete(webhooks);
+    await deleteCreatedWebhooks();
   });
 
   const adminToken = () =>

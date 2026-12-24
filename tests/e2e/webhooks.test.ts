@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { buildApp } from "../../src/server.js";
 import { db } from "../../src/config/database.js";
 import { users, webhooks } from "../../src/database/schema.js";
@@ -8,16 +9,32 @@ import { users, webhooks } from "../../src/database/schema.js";
 describe("Webhook System API (Issue #320)", () => {
   let app: FastifyInstance;
 
-  const nonAdminUserId = "00000000-0000-4000-8000-000000000001";
+  const nonAdminUserId = crypto.randomUUID();
   const nonAdminAddress =
-    "GALICE0000000000000000000000000000000000000000000000000000000";
-  const adminUserId = "00000000-0000-4000-8000-000000000002";
+    `GALICE${crypto.randomBytes(25).toString("hex").toUpperCase()}`.slice(0, 56);
+  const adminUserId = crypto.randomUUID();
   const adminAddress =
-    "GADMIN00000000000000000000000000000000000000000000000000000";
+    `GADMIN${crypto.randomBytes(25).toString("hex").toUpperCase()}`.slice(0, 56);
+  const preExistingWebhookIds = new Set<string>();
+
+  async function deleteCreatedWebhooks() {
+    const rows = await db.select({ id: webhooks.id }).from(webhooks);
+    const toDelete = rows
+      .map((r) => r.id)
+      .filter((id) => !preExistingWebhookIds.has(id));
+    if (toDelete.length > 0) {
+      await db.delete(webhooks).where(inArray(webhooks.id, toDelete));
+    }
+  }
 
   beforeAll(async () => {
     app = await buildApp();
     await app.ready();
+
+    const existing = await db.select({ id: webhooks.id }).from(webhooks);
+    for (const row of existing) {
+      preExistingWebhookIds.add(row.id);
+    }
 
     await db
       .insert(users)
@@ -34,19 +51,18 @@ describe("Webhook System API (Issue #320)", () => {
           displayName: "Webhook Admin",
           isAdmin: true,
         },
-      ])
-      .onConflictDoNothing();
+      ]);
   });
 
   afterAll(async () => {
-    await db.delete(webhooks);
+    await deleteCreatedWebhooks();
     await db.delete(users).where(eq(users.id, nonAdminUserId));
     await db.delete(users).where(eq(users.id, adminUserId));
     await app.close();
   });
 
   beforeEach(async () => {
-    await db.delete(webhooks);
+    await deleteCreatedWebhooks();
   });
 
   const createAdminToken = () =>

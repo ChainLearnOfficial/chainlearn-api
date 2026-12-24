@@ -288,11 +288,13 @@ export async function processRewardClaim(
         .update(quizSubmissions)
         .set({ rewardPending: false, rewardFailed: true })
         .where(eq(quizSubmissions.id, submissionId));
+      rewardClaimsTotal.inc({ status: "failed" });
       throw err;
     }
     await _applyRewardToDb(submissionId, userId, txHash);
 
     if (txHash === "pending_indexer_confirmation") {
+      rewardClaimsTotal.inc({ status: "pending" });
       await dispatchRewardWebhook("reward.pending_confirmation", {
         userId,
         submissionId,
@@ -300,6 +302,7 @@ export async function processRewardClaim(
         amount: REWARD_AMOUNT,
       });
     } else {
+      rewardClaimsTotal.inc({ status: "success" });
       await dispatchRewardWebhook("reward.claimed", {
         userId,
         submissionId,
@@ -443,6 +446,7 @@ export class RewardService {
           .update(quizSubmissions)
           .set({ rewardPending: false, rewardFailed: true })
           .where(eq(quizSubmissions.id, submissionId));
+        rewardClaimsTotal.inc({ status: "failed" });
         logger.error({ err, requestId: getRequestId(), submissionId }, "On-chain reward claim failed");
         throw new Error("Failed to process on-chain reward");
       }

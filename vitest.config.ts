@@ -4,6 +4,9 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    // Test files share one Postgres database and one Redis instance; running
+    // files sequentially prevents cross-file state clobbering (flushdb, etc.).
+    fileParallelism: false,
     include: ["tests/**/*.test.ts"],
     exclude: ["**/node_modules/**", "**/dist/**"],
     coverage: {

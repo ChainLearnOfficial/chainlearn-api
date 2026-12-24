@@ -44,7 +44,7 @@ export const quizSubmissionsTotal = new Counter({
 
 export const rewardClaimsTotal = new Counter({
   name: "reward_claims_total",
-  help: "Total reward claim attempts",
+  help: "Total reward claim attempts by terminal outcome (success, pending, queued, failed)",
   labelNames: ["status"] as const,
   registers: [registry],
 });

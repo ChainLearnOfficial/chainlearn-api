@@ -31,6 +31,19 @@ vi.mock("../../../src/modules/auth/refresh-token.service.js", () => ({
   rotateRefreshToken: vi.fn(),
   revokeRefreshToken: vi.fn().mockResolvedValue(undefined),
   revokeRefreshFamily: vi.fn().mockResolvedValue(undefined),
+  // session.service.ts (#818) derives SESSION_TTL_MS from this export at
+  // module scope, so the mock has to provide it like the sibling suites do.
+  REFRESH_TOKEN_TTL_SECONDS: 7 * 24 * 60 * 60,
+}));
+
+vi.mock("../../../src/config/redis.js", () => ({
+  redis: {
+    get: vi.fn().mockResolvedValue(null),
+    setex: vi.fn().mockResolvedValue("OK"),
+    // clearAuthFailures() (verify handler) and the brute-force guard use these.
+    del: vi.fn().mockResolvedValue(1),
+    incr: vi.fn().mockResolvedValue(0),
+  },
 }));
 
 vi.mock("../../../src/middleware/auth.js", () => ({
@@ -68,6 +81,9 @@ function fakeReply(): any {
 function fakeRequest(overrides: Record<string, unknown> = {}): any {
   return {
     server: { jwt: { sign: vi.fn().mockReturnValue("signed.jwt.token") } },
+    // Session tracking/refresh (#818) reads these off every auth request.
+    headers: {},
+    ip: null,
     ...overrides,
   };
 }

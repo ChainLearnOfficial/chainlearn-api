@@ -1,4 +1,6 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { NotFoundError } from "../../src/utils/errors.js";
 
 // ── hoisted mocks (vi.mock factories run before module body) ────────────────
@@ -285,14 +287,29 @@ describe("SessionService (#574/#818)", () => {
       const chain = buildSelectChain([makeSession()]);
       mockSelect.mockReturnValue(chain);
 
+      const before = Date.now();
       await svc.listSessions("user-1", "tok-1");
+      const after = Date.now();
 
-      // The where-clause is a drizzle `and(...)` predicate built from the
-      // user, revoked, and lastActive-cutoff conditions; asserting the
-      // predicate exists plus the exported TTL keeps the dead-session filter
-      // from silently disappearing.
+      // Render the real drizzle predicate to SQL so the dead-session cutoff
+      // is pinned: dropping gt(sessions.lastActive, now - SESSION_TTL_MS)
+      // from listSessions must fail this assertion.
       const [predicate] = chain.where.mock.calls[0];
-      expect(predicate).toBeDefined();
+      const { sql, params } = new PgDialect().sqlToQuery(
+        predicate as SQL,
+      );
+
+      expect(sql).toContain('"sessions"."user_id" = $');
+      expect(sql).toContain('"sessions"."revoked_at" is null');
+      expect(sql).toContain('"sessions"."last_active" > $');
+      expect(params[0]).toBe("user-1");
+
+      const cutoffParam = params[1] as string | Date;
+      const cutoff = cutoffParam instanceof Date
+        ? cutoffParam.getTime()
+        : new Date(cutoffParam).getTime();
+      expect(cutoff).toBeGreaterThanOrEqual(before - SESSION_TTL_MS);
+      expect(cutoff).toBeLessThanOrEqual(after - SESSION_TTL_MS);
       expect(SESSION_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
     });
   });
